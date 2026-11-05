@@ -19,6 +19,7 @@ from lofri.errors import (
     WorkerCrashed,
     WorkerTimeout,
 )
+from lofri.llm.client import ScriptedLLM, build_llm, default_demo_script
 from lofri.runner.fake import FakeRunner
 from lofri.runner.supervisor import WorkerSupervisor
 from lofri.service.thread_service import ThreadService, service_for
@@ -31,6 +32,8 @@ app = typer.Typer(
 )
 project_app = typer.Typer(help="Manage projects.")
 app.add_typer(project_app, name="project")
+llm_app = typer.Typer(help="LLM configuration and connectivity.")
+app.add_typer(llm_app, name="llm")
 
 
 def _version_callback(value: bool) -> None:
@@ -68,6 +71,9 @@ def _print_thread(service: ThreadService, thread_id: str, *, events: int = 20) -
     typer.echo(f"title    {thread['title']}")
     typer.echo(f"project  {thread['project_name']}")
     typer.echo(f"status   {thread['status']}  (attempt {thread['attempt']})")
+    typer.echo(
+        f"tokens   {thread['used_tokens']}  (${float(thread['used_usd']):.4f})"
+    )
     typer.echo(f"created  {thread['created_at']}")
     if thread["error"]:
         typer.echo(f"error    {thread['error']}")
@@ -148,19 +154,23 @@ def submit(
 @app.command()
 def run(
     thread_id: str = typer.Argument(..., help="Thread id."),
-    steps: int = typer.Option(3, "--steps", help="Total steps."),
+    steps: int = typer.Option(3, "--steps", help="Total steps (fake mode only)."),
     crash_after: int | None = typer.Option(
         None, "--crash-after", help="Worker hard-exits at this step (real process crash)."
     ),
-    in_process: bool = typer.Option(
-        False, "--in-process", help="Use the in-process fake runner (no subprocess)."
+    fake: bool = typer.Option(
+        False, "--fake", help="Use the 3-step fake worker instead of the LLM agent loop."
     ),
+    in_process: bool = typer.Option(
+        False, "--in-process", help="Use the in-process fake runner (implies --fake)."
+    ),
+    max_steps: int = typer.Option(12, "--max-steps", help="Agent step budget."),
     heartbeat: float = typer.Option(5.0, "--heartbeat", help="Worker ping interval (seconds)."),
     timeout: float = typer.Option(
         30.0, "--timeout", help="Kill worker after inactivity (seconds)."
     ),
 ) -> None:
-    """Run a thread in a worker subprocess (default) or in-process fake runner."""
+    """Run a thread with the LLM agent loop (default) or the fake worker."""
     settings = get_settings()
     with _service() as service:
         if in_process:
@@ -180,6 +190,19 @@ def run(
             typer.echo(f"{thread_id}  {status}")
             return
 
+        mode = "fake" if fake else "agent"
+        llm = None
+        if mode == "agent":
+            try:
+                llm = build_llm(settings)
+            except LofriError as exc:
+                typer.echo(f"LLM not configured: {exc}", err=True)
+                typer.echo(
+                    "  export LOFRI_LLM_BASE_URL=http://127.0.0.1:11434/v1 "
+                    "LOFRI_LLM_MODEL=qwen2.5:14b",
+                    err=True,
+                )
+                raise typer.Exit(code=2) from exc
         supervisor = WorkerSupervisor(
             service,
             thread_id,
@@ -188,6 +211,9 @@ def run(
             heartbeat_s=heartbeat,
             timeout_s=timeout,
             lease_ttl_s=settings.lease_ttl_s,
+            mode=mode,
+            max_steps=max_steps,
+            llm=llm,
         )
         try:
             status = supervisor.run()
@@ -275,6 +301,41 @@ def doctor() -> None:
         f"worker   heartbeat {settings.worker_heartbeat_s}s, "
         f"timeout {settings.worker_timeout_s}s"
     )
+    key_state = "set" if settings.llm_api_key else "unset"
+    typer.echo(
+        f"llm      provider={settings.llm_provider} model={settings.llm_model} "
+        f"base_url={settings.llm_base_url or '-'} api_key={key_state}"
+    )
+
+
+@llm_app.command("test")
+def llm_test() -> None:
+    """Send one chat request to verify the configured OpenAI-compatible endpoint."""
+    settings = get_settings()
+    try:
+        client = build_llm(settings)
+    except LofriError as exc:
+        typer.echo(f"LLM not configured: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"provider {client.name}")
+    typer.echo(f"model    {client.model}")
+    typer.echo(f"base_url {settings.llm_base_url or '(SDK default)'}")
+    if client.name == "scripted":
+        typer.echo("reply    ok (scripted provider: offline demo, no network request)")
+        return
+    try:
+        response = client.chat(
+            [{"role": "user", "content": "Reply with the single word: ok"}], []
+        )
+    except LofriError as exc:
+        typer.echo(f"FAILED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"reply    {response.message.get('content')}")
+    typer.echo(
+        f"usage    prompt={response.usage.prompt_tokens} "
+        f"completion={response.usage.completion_tokens} "
+        f"latency={response.latency_ms}ms"
+    )
 
 
 @app.command()
@@ -291,15 +352,17 @@ def demo() -> None:
             goal="write hello.txt then finish",
         )
         typer.echo(f"1) submitted {thread_id}")
-        typer.echo("2) spawning worker subprocess; it will hard-exit at step 1 (kill -9 semantics)")
+        typer.echo("2) spawning agent worker with scripted LLM; it will hard-exit at step 1")
         supervisor = WorkerSupervisor(
             service,
             thread_id,
-            steps=3,
             crash_after=1,
             heartbeat_s=1.0,
             timeout_s=15.0,
             lease_ttl_s=settings.lease_ttl_s,
+            mode="agent",
+            max_steps=6,
+            llm=ScriptedLLM(default_demo_script()),
         )
         try:
             supervisor.run()
@@ -316,10 +379,12 @@ def demo() -> None:
         status = WorkerSupervisor(
             service,
             thread_id,
-            steps=3,
             heartbeat_s=1.0,
             timeout_s=15.0,
             lease_ttl_s=settings.lease_ttl_s,
+            mode="agent",
+            max_steps=6,
+            llm=ScriptedLLM(default_demo_script()),
         ).run()
         typer.echo(f"   final status: {status}")
         typer.echo("5) detail:")

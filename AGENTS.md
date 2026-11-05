@@ -16,6 +16,8 @@
 5. **事件不可变**：`events` 表只追加；任何状态变化必须在同一事务内写事件。
 6. **幂等**：步骤键 `sha256(thread|step_no|attempt)`、工具键用规范化参数；`at_most_once` 工具恢复后置 `unknown`，绝不自动重试。
 7. **不引入新的重依赖**（ORM/消息队列/Web 框架替换）除非更新 `docs/reuse-map.md` 并在 PR 说明对照基线。
+8. **LLM Key 只在父进程**：Worker 子进程不得直连模型端点，必须走 `llm.chat` RPC；新增模型协议也在父进程适配层做。
+9. **工具只在父进程执行**：Worker 只发起 `tool.exec` 提案；所有路径校验/写入/策略在 `lofri/tools/` 与 `service/` 完成，禁止在子进程直接操作工作区。
 
 ## 命令
 
@@ -25,6 +27,7 @@ uv run ruff check .
 uv run mypy lofri
 uv run pytest
 uv run lofri demo
+uv run lofri llm test   # 需配置 LOFRI_LLM_BASE_URL / LOFRI_LLM_MODEL
 ```
 
 ## 目录约定

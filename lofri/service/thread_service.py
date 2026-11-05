@@ -14,9 +14,11 @@ from lofri.store import (
     repo_artifacts,
     repo_events,
     repo_leases,
+    repo_messages,
     repo_projects,
     repo_steps,
     repo_threads,
+    repo_usage,
 )
 from lofri.store.db import Database
 
@@ -77,6 +79,12 @@ class ThreadService:
                 type=EventType.THREAD_CREATED,
                 actor="user",
                 payload={"title": title, "project": project_name},
+            )
+            repo_messages.append_message(
+                conn,
+                thread_id=thread_id,
+                role="user",
+                content=goal,
             )
             return thread_id
 
@@ -331,6 +339,70 @@ class ThreadService:
                 actor=actor,
                 payload=payload,
                 step_id=step_id,
+            )
+
+    # ------------------------------------------------------------------ messages
+    def append_message(
+        self,
+        thread_id: str,
+        *,
+        role: str,
+        content: str | None = None,
+        tool_calls: list[dict[str, Any]] | None = None,
+        tool_call_id: str | None = None,
+    ) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            return repo_messages.append_message(
+                conn,
+                thread_id=thread_id,
+                role=role,
+                content=content,
+                tool_calls=tool_calls,
+                tool_call_id=tool_call_id,
+            )
+
+    def list_messages(self, thread_id: str) -> list[dict[str, Any]]:
+        return repo_messages.list_messages(self.db.conn, thread_id)
+
+    def record_usage(
+        self,
+        thread_id: str,
+        step_id: str | None,
+        *,
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        total_tokens: int,
+        latency_ms: int = 0,
+        purpose: str = "agent",
+    ) -> None:
+        with self.db.transaction() as conn:
+            thread = repo_threads.get_thread(conn, thread_id)
+            if thread is None:
+                raise NotFoundError(f"thread not found: {thread_id}")
+            repo_usage.record_usage(
+                conn,
+                thread_id=thread_id,
+                project_id=str(thread["project_id"]),
+                step_id=step_id,
+                purpose=purpose,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                latency_ms=latency_ms,
+            )
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.LLM_USAGE,
+                actor="supervisor",
+                step_id=step_id,
+                payload={
+                    "model": model,
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": total_tokens,
+                    "latency_ms": latency_ms,
+                },
             )
 
     # ---------------------------------------------------------------- helpers

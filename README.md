@@ -2,7 +2,7 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5**。已可运行：SQLite 事件日志、线程状态机、租约与恢复、CLI、**真实子进程 Worker（JSONL RPC + 心跳）**，以及"真实 kill -9 → 恢复 → 续跑"的端到端演示。
+> 当前状态：**S0 + M1.5 + M2**。已可运行：SQLite 事件日志、线程状态机、租约与恢复、CLI、真实子进程 Worker（JSONL RPC + 心跳）、**LLM Agent 循环（OpenAI 兼容 + 工具调用 + 断点续跑）**。
 > 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
@@ -22,7 +22,27 @@ uv run lofri ls
 uv run lofri show <thread-id>
 ```
 
-`demo` 会创建一个临时工作区，演示"进程被杀后从检查点续跑"这一核心能力。
+`demo` 会创建一个临时工作区，用 scripted LLM 演示"Agent 调工具写文件 + 子进程被杀 + 恢复续跑"。
+
+## 接入 LLM
+
+只需 OpenAI 兼容端点，Key 只在父进程（Worker 子进程拿不到）：
+
+```bash
+# Ollama（本机）
+export LOFRI_LLM_BASE_URL=http://127.0.0.1:11434/v1
+export LOFRI_LLM_MODEL=qwen2.5:14b
+uv run lofri llm test          # 验证连通性
+
+# vLLM / DeepSeek / OpenAI 同理：
+# export LOFRI_LLM_BASE_URL=https://api.deepseek.com/v1
+# export LOFRI_LLM_MODEL=deepseek-chat
+# export LOFRI_LLM_API_KEY=sk-...
+
+uv run lofri project add demo --path .
+uv run lofri submit "写一个 hello.txt" --project demo
+uv run lofri run <thread-id>
+```
 
 ## 常用命令
 
@@ -32,7 +52,8 @@ uv run lofri show <thread-id>
 | `lofri project add <name> --path <dir>` | 创建项目（工作目录） |
 | `lofri project ls` | 项目列表 |
 | `lofri submit <title> --project <name> [--input <text>]` | 提交任务（Thread） |
-| `lofri run <thread-id> [--steps N] [--crash-after N]` | 子进程 Worker 执行；`--crash-after` 让 Worker 真实硬退出；`--in-process` 回退 Fake Runner |
+| `lofri run <thread-id> [--max-steps N] [--crash-after N]` | LLM Agent 循环；`--crash-after` 让 Worker 真实硬退出；`--fake` 回退 3 步假 Worker |
+| `lofri llm test` | 验证 OpenAI 兼容端点（连通性、模型名、token 用量） |
 | `lofri recover [--force]` | 恢复过期租约，把 RUNNING 线程归位 |
 | `lofri show <thread-id> [--events N]` | 查看状态、步骤与事件 |
 | `lofri ls [--status S]` | 任务列表 |
@@ -59,6 +80,8 @@ lofri/
   config.py             # pydantic-settings（LOFRI_*）
   ids.py timeutil.py    # 可排序 ID、UTC 毫秒时间
   rpc/                  # JSONL RPC 帧（父 ↔ 子）
+  llm/                  # OpenAI 兼容客户端 + Scripted 离线回放
+  tools/                # 工具 schema 与父进程执行（fs.read/write/list/finish）
   store/                # SQLite：连接、迁移、Repository
   events/               # 事件模型与类型
   service/              # 状态机、线程服务

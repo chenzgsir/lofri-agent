@@ -31,6 +31,14 @@ class Settings(BaseSettings):
     max_attempts: int = 3
     log_level: str = "INFO"
 
+    # LLM (OpenAI-compatible). Key stays in the parent process only.
+    llm_provider: str = "auto"  # auto | openai | scripted
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None
+    llm_model: str = "qwen2.5:14b"
+    llm_timeout_s: float = 60.0
+    llm_max_steps: int = 12
+
     @property
     def db_path(self) -> Path:
         return self.home / self.db_name

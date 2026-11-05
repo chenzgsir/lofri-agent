@@ -2,6 +2,55 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-05 · M2 LLM 接入完成（Agent 循环跑通）
+
+**目标**：让 Worker 真正调用大模型并通过工具改文件，同时保持 M1.5 的崩溃恢复语义。
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| LLM 客户端 | 官方 `openai` SDK 封装（OpenAI 兼容：Ollama / vLLM / DeepSeek / OpenAI）；`ScriptedLLM` 离线确定性回放 | `lofri/llm/client.py` |
+| Key 隔离 | Worker 子进程不持有 API Key：`llm.chat` 走父进程 RPC，父进程调用模型并记账 | `lofri/runner/supervisor.py` |
+| Agent 循环 | Worker 内 ReAct：LLM → tool_calls → 工具执行 → 工具结果 → 下一轮；`finish` 工具收尾；`max_steps` 熔断 | `lofri/runner/worker_main.py` |
+| 消息持久化 | `messages` 表保存模型可见历史；Worker 重启后从 DB 恢复上下文 | `lofri/store/repo_messages.py` |
+| 断点续跑 | 崩溃后若已有 assistant tool_call 但无 tool 结果，恢复时先执行 pending 调用；LLM 步骤未完成则重做 | `worker_main.py` + `test_agent.py` |
+| 工具 | `fs.read` / `fs.write` / `fs.list` / `finish`，父进程执行、路径 jail、写入记 artifact | `lofri/tools/runtime.py` |
+| 记账 | `usage_ledger` 记录 prompt/completion tokens 与延迟；线程累计 `used_tokens` | `lofri/store/repo_usage.py` |
+| CLI | `run` 默认 Agent 模式（`--fake` 回退）；新增 `lofri llm test`；`doctor` 显示 LLM 配置 | `lofri/cli.py` |
+
+**验证结果**
+
+- 测试：**46 passed**（新增 LLM 3 例、Agent 4 例）；ruff、mypy 全绿。
+- `lofri demo`：scripted LLM + 真实子进程崩溃 → 恢复 → 重跑 → `fs.write` → `finish` → COMPLETED；事件含 `llm.request`、`llm.usage`、`tool_call.result`、`artifact.created`；tokens=82。
+- 接真实端点方式（无需改代码）：
+
+```bash
+export LOFRI_LLM_BASE_URL=http://127.0.0.1:11434/v1   # Ollama
+export LOFRI_LLM_MODEL=qwen2.5:14b
+uv run lofri llm test
+```
+
+DeepSeek / vLLM / OpenAI 同理，只需改 `base_url` / `model` / `LOFRI_LLM_API_KEY`。
+
+**仍未完成（M3+）**
+
+1. **审批 Gate 与沙箱**：目前工具只有 fs 四件套，父进程执行；还没有 shell/git、策略白名单、审批暂停；这些是 M3。
+2. 上下文裁剪/压缩（长对话会持续增长 `messages`）；prompt caching 未接。
+3. `model_configs` 表尚未被 CLI 使用（当前走环境变量）；多模型路由未做。
+4. REST/SSE 与 Web UI 未开始（M4/M5）。
+5. `thread.completed` 仍与其他状态事件分两个事务；后续合并。
+6. 流式输出（`assistant.delta`）未做；当前一次性返回。
+
+**下一步（M3）**
+
+- Policy Engine：能力位 + 路径/命令白名单；审批 Gate（暂停 Worker、等待人工批准、恢复）。
+- 新增 `shell.exec` / `git` 工具，先 local 子进程沙箱（非安全边界），docker 后端随后。
+- 为审批与拒绝路径补故障注入/恢复测试（等待审批时 Worker 退出、重启后恢复）。
+
+
+---
+
 ## 2026-11-05 · M1.5 真实子进程 Worker 完成
 
 **目标**：把执行单元从进程内 FakeRunner 换成真实子进程，验证"真实 kill -9 后可从检查点续跑"。
@@ -24,19 +73,11 @@
   `worker.started(pid)` → `step.started` → `worker.exited(exit_code=9)` → `step.interrupted` → `scheduler.recovered` → 新 `worker.started` → `step.finished` → `thread.completed`。
 - 进程证据：崩溃进程 exit code 9，恢复后 attempt=2；`hello.txt` 仅由 worker 经父进程写入一次。
 
-**仍未完成（M2+）**
+**M1.5 遗留项（后续状态）**
 
-1. 真实模型调用：目前 Worker 仍是 3 步脚本，没有 LLM/工具循环；下一步接 `openai` SDK（父进程代理，Key 不进子进程）+ 工具注册表 + 审批 Gate。
-2. REST/SSE API 与 Web UI 未开始。
-3. 迁移器仍是同步执行；`thread.completed` 事件与状态变更尚未合并为单事务。
-4. Windows 进程树只杀直接子进程；引入真实工具子进程（shell）后需要 Job Object。
-
-**下一步（M2）**
-
-- 父进程新增 `llm.chat` RPC 代理（`openai` SDK + `OPENAI_BASE_URL`/`LOFRI_MODEL`，Key 仅父进程可见）+ usage 记账。
-- Worker 内实现 ReAct 循环：上下文构建 → 模型 → 工具提案 → 父进程 `tool.exec`（fs.read/write 起步）→ 循环/`finish`。
-- 工具注册表 + 能力位/路径白名单；GUI/SSE 之后接。
-- 用 cassette/假模型服务做确定性测试，真实模型只做夜间冒烟。
+- ~~真实模型调用 / 工具循环 / usage 记账~~ → **已由 M2 解决**（见上）。
+- 仍待后续：shell/git 工具与审批 Gate（M3）、REST/SSE 与 Web UI（M4/M5）、Windows 工具子进程需 Job Object 树杀（M3）。
+- `complete()` 的 `thread.completed` 仍是第二个事务，待合并。
 
 ---
 

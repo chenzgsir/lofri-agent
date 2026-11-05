@@ -24,6 +24,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from lofri.config import get_settings
 from lofri.errors import (
     ConflictError,
     LeaseLost,
@@ -34,8 +35,10 @@ from lofri.errors import (
 )
 from lofri.events.models import EventType
 from lofri.ids import new_id
+from lofri.llm.client import LLMClient, build_llm
 from lofri.service.state_machine import TERMINAL
 from lofri.service.thread_service import ThreadService
+from lofri.tools.runtime import TOOL_SCHEMAS, execute_tool, tool_result_content
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _CHILD_CMD = ["-m", "lofri.runner"]
@@ -54,6 +57,9 @@ class WorkerSupervisor:
         heartbeat_s: float = 5.0,
         timeout_s: float = 30.0,
         lease_ttl_s: float = 30.0,
+        mode: str = "agent",
+        max_steps: int = 12,
+        llm: LLMClient | None = None,
         python: str | None = None,
         cwd: Path | None = None,
         owner: str | None = None,
@@ -67,6 +73,11 @@ class WorkerSupervisor:
         self.heartbeat_s = heartbeat_s
         self.timeout_s = timeout_s
         self.lease_ttl_s = lease_ttl_s
+        self.mode = mode
+        self.max_steps = max_steps
+        if llm is None and mode == "agent":
+            llm = build_llm(get_settings())
+        self.llm = llm
         self.python = python or sys.executable
         self.cwd = cwd or REPO_ROOT
         self.owner = owner or new_id("run")
@@ -135,11 +146,12 @@ class WorkerSupervisor:
             raise WorkerCrashed(self._exit_code or -1, "\n".join(self._stderr))
         thread = self.service.get_thread(self.thread_id)
         if thread is None or thread["status"] != "COMPLETED":
-            raise WorkerError("worker exited cleanly without completing the thread")
+            status_text = thread["status"] if thread is not None else "missing"
+            raise WorkerError(f"worker exited without completing the thread (status={status_text})")
         return "COMPLETED"
 
     def _spawn(self) -> None:
-        command = [self.python, *_CHILD_CMD, "--thread", self.thread_id]
+        command = [self.python, *_CHILD_CMD, "--thread", self.thread_id, "--mode", self.mode]
         if self.crash_after is not None:
             command += ["--crash-at", str(self.crash_after)]
         if self.hang_at is not None:
@@ -207,6 +219,10 @@ class WorkerSupervisor:
             return {
                 "start_step": self.service.last_finished_step(self.thread_id) + 1,
                 "total_steps": self.steps,
+                "max_steps": self.max_steps,
+                "mode": self.mode,
+                "messages": self.service.list_messages(self.thread_id),
+                "tools": TOOL_SCHEMAS if self.mode == "agent" else [],
             }
         if method == "step.begin":
             step_id, attempt = self.service.begin_step(
@@ -231,9 +247,87 @@ class WorkerSupervisor:
                 str(params["content"]),
             )
             return {"artifact_id": artifact_id}
+        if method == "message.append":
+            message = self.service.append_message(
+                self.thread_id,
+                role=str(params["role"]),
+                content=params.get("content"),
+                tool_calls=params.get("tool_calls"),
+                tool_call_id=params.get("tool_call_id"),
+            )
+            return {"message": message}
+        if method == "llm.chat":
+            if self.llm is None:
+                raise RpcError("no LLM client configured for this supervisor")
+            llm_step_id = params.get("step_id")
+            messages = self.service.list_messages(self.thread_id)
+            self.service.append_event(
+                self.thread_id,
+                EventType.LLM_REQUEST,
+                actor="supervisor",
+                step_id=llm_step_id,
+                payload={"model": self.llm.model, "messages": len(messages)},
+            )
+            response = self.llm.chat(messages, TOOL_SCHEMAS)
+            self.service.append_message(
+                self.thread_id,
+                role="assistant",
+                content=response.message.get("content"),
+                tool_calls=response.message.get("tool_calls"),
+            )
+            self.service.record_usage(
+                self.thread_id,
+                llm_step_id,
+                model=self.llm.model,
+                prompt_tokens=response.usage.prompt_tokens,
+                completion_tokens=response.usage.completion_tokens,
+                total_tokens=response.usage.total_tokens,
+                latency_ms=response.latency_ms,
+            )
+            return {
+                "message": response.message,
+                "usage": {
+                    "prompt_tokens": response.usage.prompt_tokens,
+                    "completion_tokens": response.usage.completion_tokens,
+                    "total_tokens": response.usage.total_tokens,
+                },
+                "finish_reason": response.finish_reason,
+                "latency_ms": response.latency_ms,
+            }
+        if method == "tool.exec":
+            tool_name = str(params["tool"])
+            args = params.get("args") or {}
+            if not isinstance(args, dict):
+                raise RpcError("tool args must be an object")
+            result = execute_tool(
+                self.service,
+                self.thread_id,
+                params.get("step_id"),
+                tool_name,
+                args,
+            )
+            message = self.service.append_message(
+                self.thread_id,
+                role="tool",
+                content=tool_result_content(result),
+                tool_call_id=params.get("tool_call_id"),
+            )
+            self.service.append_event(
+                self.thread_id,
+                EventType.TOOL_CALL_RESULT,
+                actor="supervisor",
+                step_id=params.get("step_id"),
+                payload={"tool": tool_name, "ok": result.get("ok", True)},
+            )
+            return {"result": result, "message": message}
         if method == "thread.complete":
             status = self.service.complete(
                 self.thread_id, actor="worker", summary=str(params.get("summary", ""))
+            )
+            return {"status": status}
+        if method == "thread.fail":
+            status = self.service.fail(
+                self.thread_id, str(params.get("error", "worker failed")), actor="worker"
             )
             return {"status": status}
         raise RpcError(f"unknown RPC method: {method}")

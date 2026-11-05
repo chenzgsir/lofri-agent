@@ -2,6 +2,41 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-05 · M2.5 厂商 / 模型可选项完成
+
+**目标**：参考成熟 Agent 的模型入口，把"单一 OpenAI 兼容客户端"升级为可选的厂商 + 模型 + 协议 + 发现体系。
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| 厂商注册表 | 18 个厂商 + `custom` + `scripted`；每个厂商含协议、默认模型、base_url、Key 环境变量、文档链接、内置模型目录 | `lofri/llm/registry.py` |
+| 协议适配 | OpenAI 兼容（`openai` SDK）、Anthropic 原生 Messages（`anthropic` SDK，消息/工具/usage 归一）、Azure OpenAI、Scripted | `lofri/llm/client.py` |
+| 选择顺序 | 命令行 > 环境变量 > `~/.lofri/llm.json`（`lofri llm use`）> 厂商默认；Key 支持厂商标准 env 或 `LOFRI_LLM_API_KEY` | `registry.resolve_config` |
+| 模型发现 | OpenAI 兼容 `GET /models`、Anthropic `GET /v1/models`；结果缓存 `<home>/models/<provider>.json`（24h，`--refresh` 强制） | `lofri/llm/discovery.py` |
+| CLI | `llm providers / models / use / info / test`；`run` 支持 `--provider/--model` 覆盖 | `lofri/cli.py` |
+| 文档 | 厂商矩阵、协议族、选择优先级、新增厂商步骤、限制 | `docs/llm-providers.md` |
+
+**验证结果**
+
+- 测试：**61 passed**（新增 registry 10 例、Anthropic 适配 1 例、discovery 3 例、CLI 厂商命令 1 例）；ruff、mypy 全绿。
+- 冒烟：`llm providers` 列出 18+2 项；`llm models --provider deepseek` 输出模型能力表（无 Key 也可看目录）；`llm use ollama --model qwen2.5:14b` 写入偏好；`llm info` 正确解析；`llm test --provider scripted` 离线通过。
+
+**仍未完成（M3+）**
+
+1. **真实端点联调**：代码路径已就绪，但还没有用真实 Key 跑过任何厂商（需要用户提供端点/Key）。
+2. 工具调用细节未按厂商调优：`tool_choice`、并行工具调用、流式（`assistant.delta`）、vision 输入均未接。
+3. 模型元数据（ctx/max_out/tools/vision）为**提示性目录**，不是白名单；未接厂商计费/上下文自动探测。
+4. `model_configs` 表仍未被 CLI/UI 使用（当前偏好是 JSON 文件）；多模型路由/fallback 未做。
+5. Anthropic max_tokens 取注册表值（缺省 4096）；未做长输出分块。
+
+**下一步（M3）**
+
+- 审批 Gate + Policy（能力位/路径/命令白名单）+ shell/git 工具 + local 沙箱；这是接真实仓库前的安全底线。
+- 之后 M4 REST/SSE、M5 Web UI；LLM 侧补流式与厂商能力探测。
+
+---
+
 ## 2026-11-05 · M2 LLM 接入完成（Agent 循环跑通）
 
 **目标**：让 Worker 真正调用大模型并通过工具改文件，同时保持 M1.5 的崩溃恢复语义。

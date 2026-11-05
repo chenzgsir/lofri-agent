@@ -25,3 +25,32 @@ def test_init_and_doctor(tmp_path: Path, monkeypatch) -> None:  # type: ignore[n
     doctor = runner.invoke(app, ["doctor"])
     assert doctor.exit_code == 0, doctor.output
     assert "journal  wal" in doctor.output
+
+
+def test_llm_provider_commands(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setenv("LOFRI_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    runner = CliRunner()
+
+    providers = runner.invoke(app, ["llm", "providers"])
+    assert providers.exit_code == 0, providers.output
+    assert "deepseek" in providers.output
+    assert "anthropic" in providers.output
+
+    models = runner.invoke(app, ["llm", "models", "--provider", "deepseek"])
+    assert models.exit_code == 0, models.output
+    assert "deepseek-chat" in models.output
+
+    use = runner.invoke(app, ["llm", "use", "deepseek", "--model", "deepseek-reasoner"])
+    assert use.exit_code == 0, use.output
+    assert "saved" in use.output
+
+    info = runner.invoke(app, ["llm", "info"])
+    assert info.exit_code == 0, info.output
+    assert "provider deepseek (DeepSeek)" in info.output
+    assert "model    deepseek-reasoner" in info.output
+    assert "api_key  set" in info.output
+
+    scripted = runner.invoke(app, ["llm", "test", "--provider", "scripted"])
+    assert scripted.exit_code == 0, scripted.output
+    assert "scripted provider" in scripted.output

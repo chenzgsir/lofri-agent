@@ -11,7 +11,7 @@ from pathlib import Path
 import typer
 
 from lofri import __version__
-from lofri.config import get_settings
+from lofri.config import Settings, get_settings
 from lofri.errors import (
     LeaseLost,
     LofriError,
@@ -20,6 +20,16 @@ from lofri.errors import (
     WorkerTimeout,
 )
 from lofri.llm.client import ScriptedLLM, build_llm, default_demo_script
+from lofri.llm.discovery import fetch_models, load_cached, save_cache
+from lofri.llm.registry import (
+    PROVIDERS,
+    find_model,
+    get_provider,
+    preference_path,
+    provider_ids,
+    resolve_config,
+    save_preference,
+)
 from lofri.runner.fake import FakeRunner
 from lofri.runner.supervisor import WorkerSupervisor
 from lofri.service.thread_service import ThreadService, service_for
@@ -49,6 +59,10 @@ def main(
     ),
 ) -> None:
     """Lofri CLI."""
+
+
+def _short(text: str, width: int) -> str:
+    return text if len(text) <= width else text[: width - 1] + "…"
 
 
 @contextmanager
@@ -151,6 +165,21 @@ def submit(
         typer.echo(thread_id)
 
 
+def _apply_llm_overrides(
+    settings: Settings,
+    provider: str | None,
+    model: str | None,
+) -> Settings:
+    updates: dict[str, str] = {}
+    if provider:
+        updates["llm_provider"] = provider
+    if model:
+        updates["llm_model"] = model
+    if not updates:
+        return settings
+    return settings.model_copy(update=updates)
+
+
 @app.command()
 def run(
     thread_id: str = typer.Argument(..., help="Thread id."),
@@ -165,6 +194,8 @@ def run(
         False, "--in-process", help="Use the in-process fake runner (implies --fake)."
     ),
     max_steps: int = typer.Option(12, "--max-steps", help="Agent step budget."),
+    provider: str | None = typer.Option(None, "--provider", help="Override LLM provider."),
+    model: str | None = typer.Option(None, "--model", help="Override model id."),
     heartbeat: float = typer.Option(5.0, "--heartbeat", help="Worker ping interval (seconds)."),
     timeout: float = typer.Option(
         30.0, "--timeout", help="Kill worker after inactivity (seconds)."
@@ -172,6 +203,7 @@ def run(
 ) -> None:
     """Run a thread with the LLM agent loop (default) or the fake worker."""
     settings = get_settings()
+    settings = _apply_llm_overrides(settings, provider, model)
     with _service() as service:
         if in_process:
             runner = FakeRunner(service, thread_id)
@@ -301,25 +333,165 @@ def doctor() -> None:
         f"worker   heartbeat {settings.worker_heartbeat_s}s, "
         f"timeout {settings.worker_timeout_s}s"
     )
-    key_state = "set" if settings.llm_api_key else "unset"
+    try:
+        resolved = resolve_config(settings, require_key=False)
+        llm_line = (
+            f"{resolved.provider}/{resolved.model} protocol={resolved.protocol} "
+            f"base={resolved.base_url or '-'} key={resolved.masked_key} "
+            f"source={resolved.source}"
+        )
+    except LofriError as exc:
+        llm_line = f"unconfigured ({exc})"
+    typer.echo(f"llm      {llm_line}")
+
+
+@llm_app.command("providers")
+def llm_providers() -> None:
+    """List built-in providers, protocol family and env conventions."""
+    typer.echo(f"{'id':<14}{'protocol':<11}{'default model':<36}{'api key env':<26}base_url")
+    for provider_id in provider_ids():
+        spec = PROVIDERS[provider_id]
+        key_env = spec.api_key_envs[0] if spec.api_key_envs else "(none)"
+        typer.echo(
+            f"{provider_id:<14}{spec.protocol:<11}{_short(spec.default_model, 34):<36}"
+            f"{_short(key_env, 24):<26}{_short(spec.base_url or '-', 48)}"
+        )
     typer.echo(
-        f"llm      provider={settings.llm_provider} model={settings.llm_model} "
-        f"base_url={settings.llm_base_url or '-'} api_key={key_state}"
+        f"{'custom':<14}{'openai':<11}{'(set --model)':<36}"
+        f"{'LOFRI_LLM_API_KEY':<26}(LOFRI_LLM_BASE_URL)"
+    )
+    typer.echo(f"{'scripted':<14}{'scripted':<11}{'scripted-demo':<36}{'(none)':<26}-")
+    typer.echo(
+        "\naliases: gemini→google, claude→anthropic, kimi→moonshot, "
+        "dashscope→qwen, glm→zhipu, local→ollama"
     )
 
 
-@llm_app.command("test")
-def llm_test() -> None:
-    """Send one chat request to verify the configured OpenAI-compatible endpoint."""
+@llm_app.command("models")
+def llm_models(
+    provider: str | None = typer.Option(None, "--provider", help="Provider id (default: current)."),
+    refresh: bool = typer.Option(
+        False, "--refresh", help="Ask the vendor for its live model list."
+    ),
+    tools_only: bool = typer.Option(False, "--tools-only", help="Only show tool-capable models."),
+    limit: int = typer.Option(50, "--limit", help="Max rows."),
+) -> None:
+    """List known or live models for a provider."""
+    settings = _apply_llm_overrides(get_settings(), provider, None)
+    try:
+        resolved = resolve_config(settings, require_key=False)
+    except LofriError as exc:
+        typer.echo(f"LLM not configured: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    spec = PROVIDERS.get(resolved.provider)
+    models = [item.id for item in spec.models] if spec else []
+    source = "registry"
+    if refresh:
+        try:
+            models = fetch_models(resolved)
+            save_cache(settings.home, resolved.provider, models)
+            source = "live"
+        except LofriError as exc:
+            typer.echo(f"discovery failed: {exc}", err=True)
+            if not models:
+                raise typer.Exit(code=2) from exc
+    else:
+        cached = load_cached(settings.home, resolved.provider)
+        if cached:
+            models = cached
+            source = "cache"
+    if tools_only:
+        filtered = []
+        for model_id in models:
+            spec_model = find_model(resolved.provider, model_id)
+            if spec_model is None or spec_model.tools:
+                filtered.append(model_id)
+        models = filtered
+    typer.echo(
+        f"provider {resolved.provider} ({resolved.label})  selected={resolved.model}  "
+        f"source={source}  count={len(models)}"
+    )
+    typer.echo(f"{'model':<46}{'ctx':>10}{'max_out':>10}{'tools':>7}{'vision':>8}")
+    for model_id in models[:limit]:
+        spec_model = find_model(resolved.provider, model_id)
+        ctx = spec_model.context_window if spec_model else None
+        out = spec_model.max_output if spec_model else None
+        tools = "yes" if (spec_model is None or spec_model.tools) else "no"
+        vision = "yes" if (spec_model and spec_model.vision) else "no"
+        typer.echo(
+            f"{_short(model_id, 44):<46}{ctx or '-':>10}{out or '-':>10}"
+            f"{tools:>7}{vision:>8}"
+        )
+    if not models:
+        typer.echo(
+            "(no built-in models; pass --model explicitly or run --refresh "
+            "against a running server)"
+        )
+
+
+@llm_app.command("info")
+def llm_info() -> None:
+    """Show the resolved provider/model and where the choice came from."""
     settings = get_settings()
     try:
+        resolved = resolve_config(settings, require_key=False)
+    except LofriError as exc:
+        typer.echo(f"LLM unconfigured: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"provider {resolved.provider} ({resolved.label})")
+    typer.echo(f"protocol {resolved.protocol}")
+    typer.echo(f"model    {resolved.model}")
+    typer.echo(f"base_url {resolved.base_url or '-'}")
+    typer.echo(f"api_key  {resolved.masked_key}")
+    typer.echo(f"source   {resolved.source}")
+    typer.echo(f"prefs    {preference_path(settings.home)}")
+
+
+@llm_app.command("use")
+def llm_use(
+    provider: str = typer.Argument(..., help="Provider id (custom/scripted allowed)."),
+    model: str | None = typer.Option(None, "--model", help="Model id."),
+    base_url: str | None = typer.Option(None, "--base-url", help="Override base URL."),
+) -> None:
+    """Persist the provider/model choice to <home>/llm.json."""
+    settings = get_settings()
+    candidate = settings.model_copy(
+        update={"llm_provider": provider, "llm_model": model, "llm_base_url": base_url}
+    )
+    try:
+        if provider not in {"custom", "scripted"}:
+            get_provider(provider)
+        resolved = resolve_config(candidate)
+    except LofriError as exc:
+        typer.echo(f"cannot use {provider}: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    path = save_preference(
+        settings.home,
+        provider=resolved.provider,
+        model=model or resolved.model,
+        base_url=base_url,
+    )
+    typer.echo(f"saved {path}")
+    typer.echo(f"using {resolved.provider}/{resolved.model} ({resolved.protocol})")
+
+
+@llm_app.command("test")
+def llm_test(
+    provider: str | None = typer.Option(None, "--provider", help="Override provider."),
+    model: str | None = typer.Option(None, "--model", help="Override model."),
+) -> None:
+    """Send one chat request to verify the resolved endpoint."""
+    settings = _apply_llm_overrides(get_settings(), provider, model)
+    try:
+        resolved = resolve_config(settings)
         client = build_llm(settings)
     except LofriError as exc:
         typer.echo(f"LLM not configured: {exc}", err=True)
         raise typer.Exit(code=2) from exc
-    typer.echo(f"provider {client.name}")
-    typer.echo(f"model    {client.model}")
-    typer.echo(f"base_url {settings.llm_base_url or '(SDK default)'}")
+    typer.echo(f"provider {resolved.provider} ({resolved.label})")
+    typer.echo(f"protocol {resolved.protocol}")
+    typer.echo(f"model    {resolved.model}")
+    typer.echo(f"base_url {resolved.base_url or '(SDK default)'}")
     if client.name == "scripted":
         typer.echo("reply    ok (scripted provider: offline demo, no network request)")
         return

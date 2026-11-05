@@ -311,7 +311,7 @@ V1.0 的五条原则保留并升级为九条（第 1 条借鉴 DeepSeek `dsh-sup
 | 模块 | 采用 | 候选 / 借鉴来源 | 说明 |
 | --- | --- | --- | --- |
 | Web / API | FastAPI + Uvicorn + Pydantic | — | 直接复用 |
-| 模型调用 | **openai 官方 Python SDK**（`base_url` 指向 Ollama/vLLM/OneAPI） | Ollama SDK、vLLM 客户端 | 不手写 HTTP/SSE 解析；本地模型差异（tool_calls、usage、流式）只在适配层处理 |
+| 模型调用 | **openai 官方 SDK + anthropic 官方 SDK** + 自研 thin provider registry（18 厂商 + custom/scripted） | LiteLLM、Cline/Continue 的厂商矩阵、OpenRouter 动态目录 | 不手写 HTTP/SSE/工具块解析；协议差异只在适配层处理；Key 仅父进程持有 |
 | MCP | **官方 `mcp` Python SDK**（stdio + Streamable HTTP） | 手写 JSON-RPC（否决） | SDK 负责协议与版本协商；我们只包权限、登记、审计 |
 | 工具 schema / 校验 | Pydantic | — | 复用 |
 | Agent 循环 | 自研 300~400 行 | LangGraph（checkpointer/interrupt）、OpenAI Agents SDK、dsh-superagent 执行模型 | **不整体引入框架**：其持久化/会话模型与我们的 Ticket/Step/租约冲突，硬缝会变两套状态机；但逐项借鉴其模式（ADR-9） |
@@ -533,6 +533,9 @@ loop (max_steps, budget):
 
 ### 6.5 模型网关
 
+- **厂商/模型入口**：内置 18 个厂商（OpenAI、Anthropic、DeepSeek、Gemini、Groq、Mistral、xAI、Moonshot、Qwen、GLM、SiliconFlow、OpenRouter、Together、Fireworks、Ollama、vLLM、LM Studio、Azure OpenAI）+ `custom`（任意 OpenAI 兼容端点）+ `scripted`（离线演示）；协议族为 OpenAI 兼容 / Anthropic 原生 / Azure。
+- 选择顺序：命令行参数 > 环境变量 > `~/.lofri/llm.json`（`lofri llm use`）> 厂商默认；Key 支持厂商标准环境变量或 `LOFRI_LLM_API_KEY`，**只在父进程**。
+- 模型目录：内置 seed + `lofri llm models --refresh` 从厂商 `/models` 拉取实时列表并缓存（24h）；模型 id 可任意覆盖，注册表不是白名单。详见 [docs/llm-providers.md](./docs/llm-providers.md)。
 - 统一 `POST /v1/chat/completions` 语义，兼容 OpenAI 工具调用格式；对本地模型做能力探测与适配（是否支持 tools / JSON mode / 流式工具调用）；
 - 路由策略：按项目/任务类型指定模型；失败 fallback（主模型 5xx/超时 → 备用模型，需显式开启）；
 - 计量：每次调用记录 `prompt_tokens / completion_tokens / cached_tokens / cost`，写 `usage_ledger`；
@@ -736,7 +739,7 @@ Trace(thread_id)
 | --- | --- | --- | --- |
 | 语言 | Python 3.12+ | — | 热路径 Go/Rust 插件 |
 | Web | FastAPI + Uvicorn + Pydantic | 复用 | — |
-| 模型调用 | **openai 官方 SDK**（`base_url` 指向 Ollama/vLLM/OneAPI）+ 本地适配层 | 复用 | 多协议适配器 |
+| 模型调用 | **openai 官方 SDK + anthropic 官方 SDK + 自研 thin provider registry** | 复用 + 薄自研 | 多协议适配器 / 路由 fallback |
 | MCP | **官方 `mcp` Python SDK**（stdio + Streamable HTTP）+ 权限/审计包装 | 复用 | MCP Server 模式（v1.0 后） |
 | 工具与重试 | Pydantic schema + tenacity | 复用 | — |
 | 存储 | SQLite（WAL）+ 自研 Repository / 迁移 | 自研（内核） | PostgreSQL |
@@ -875,6 +878,7 @@ Trace(thread_id)
 | [docs/research/2026-landscape.md](./docs/research/2026-landscape.md) | 技术趋势、协议生态、竞品、事实核查（带来源） |
 | [docs/research/mvp-engineering.md](./docs/research/mvp-engineering.md) | MVP 工程细化：DDL、状态机、API、沙箱、ADR |
 | [docs/reuse-map.md](./docs/reuse-map.md) | 开源复用地图：已锁定依赖、自研模块对照基线、候选评估留档、G6 评审清单 |
+| [docs/llm-providers.md](./docs/llm-providers.md) | LLM 厂商矩阵、协议族、选择顺序、模型发现与新增厂商步骤 |
 | [docs/archive/design_proposal_v1.0.md](./docs/archive/design_proposal_v1.0.md) | V1.0 历史版本 |
 | `.ref/dsh-superagent/`（本地只读参考） | DeepSeek `dsh-superagent-prototype` 源码与 000~008 设计文档，已 clone 供对照（不入库、不修改）；哲学与领域模型见 §3.5 |
 

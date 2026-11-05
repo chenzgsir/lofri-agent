@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from lofri.llm.client import (
+    AnthropicChatClient,
     LLMError,
     OpenAIChatClient,
     ScriptedLLM,
@@ -83,3 +84,73 @@ def test_scripted_llm_exhausted_raises() -> None:
             ],
             [],
         )
+
+
+class _FakeAnthropicMessages:
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+
+    def create(self, **kwargs: Any) -> Any:
+        self.requests.append(kwargs)
+        return SimpleNamespace(
+            content=[
+                SimpleNamespace(type="text", text="hello"),
+                SimpleNamespace(
+                    type="tool_use", id="toolu_1", name="fs.write", input={"path": "a"}
+                ),
+            ],
+            usage=SimpleNamespace(input_tokens=5, output_tokens=6),
+            stop_reason="tool_use",
+        )
+
+
+def test_anthropic_adapter_converts_messages_tools_and_response() -> None:
+    messages_api = _FakeAnthropicMessages()
+    client = AnthropicChatClient(
+        base_url="https://api.anthropic.test",
+        api_key="sk-test",
+        model="claude-test",
+        max_tokens=2048,
+        client=SimpleNamespace(messages=messages_api),
+    )
+    response = client.chat(
+        [
+            {"role": "system", "content": "you are helpful"},
+            {"role": "user", "content": "do it"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "fs.write", "arguments": '{"path":"x"}'},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        ],
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "fs.write",
+                    "description": "write",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+        ],
+    )
+    request = messages_api.requests[0]
+    assert request["system"] == "you are helpful"
+    assert request["max_tokens"] == 2048
+    assert request["tools"][0]["input_schema"] == {"type": "object", "properties": {}}
+    assert request["messages"][0]["role"] == "user"
+    assert request["messages"][1]["content"][0]["type"] == "tool_use"
+    assert request["messages"][2]["content"][0]["type"] == "tool_result"
+
+    assert response.message["content"] == "hello"
+    assert response.message["tool_calls"][0]["function"]["name"] == "fs.write"
+    assert response.message["tool_calls"][0]["function"]["arguments"] == '{"path": "a"}'
+    assert response.usage.total_tokens == 11
+    assert response.finish_reason == "tool_use"

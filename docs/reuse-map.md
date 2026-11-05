@@ -11,7 +11,9 @@
 | 用途 | 采用 | 许可证（以锁文件复核） | 为什么用它 | 自研会错在哪 |
 | --- | --- | --- | --- | --- |
 | Web / API | FastAPI + Uvicorn + Pydantic | MIT / BSD-3 / MIT | 异步、SSE、校验齐全 | 无收益 |
-| 模型调用 | `openai` SDK（`base_url` 指向 Ollama/vLLM/OneAPI） | Apache-2.0 | 流式/重试/tool_calls 解析成熟 | 手写 SSE 与工具调用拼接必然出兼容 bug |
+| 模型调用 | `openai` SDK（`base_url` 指向任意兼容端点） | Apache-2.0 | 流式/重试/tool_calls 解析成熟 | 手写 SSE 与工具调用拼接必然出兼容 bug |
+| Anthropic 调用 | `anthropic` 官方 SDK（Messages API） | MIT | 官方协议/工具块转换 | 手写 content blocks 易错 |
+| 厂商/模型注册表 | 自研 ~600 行（对照 LiteLLM / Cline / OpenRouter） | — | 只做"目录 + 解析 + 3 个协议适配"，LiteLLM 体量大/抽象泄漏；见候选评估 | 若协议 >5 或需要 100+ 厂商自动路由，再评估 LiteLLM |
 | MCP | 官方 `mcp` SDK | MIT | 协议、传输、版本协商现成 | 手写 JSON-RPC/会话会随规范返工 |
 | 重试/退避 | tenacity | Apache-2.0 | 通用策略 | 手写易漏 jitter/取消 |
 | 日志 | structlog | Apache-2.0 / MIT | 结构化日志标准 | 无收益 |
@@ -46,6 +48,8 @@
 | DBOS（Python 库） | 否：要求 PostgreSQL，违背 SQLite 单机承诺 | 2026-11-05 |
 | DeepSeek dsh-superagent（代码/运行时） | 否：TS + DSH bundle，且无沙箱、单仓库；只借鉴哲学与领域模型 | 2026-11-05 |
 | 自研 MCP 传输 / 自研 OpenAI 客户端 | 否：官方 SDK 已成熟，自研只增加兼容负担 | 2026-11-05 |
+| **LiteLLM**（多厂商统一层） | 否（当前）：可省厂商矩阵，但依赖/体积大、抽象泄漏、离线打包与行为差异难控；改为"thin registry + 3 个协议适配器"，覆盖 18 厂商 + custom。重评条件：协议族 >5 或需要 100+ 厂商自动路由 | 2026-11-05 |
+| OpenRouter 模型目录 API | 参考其"动态模型目录 + `vendor/model` 命名"做法；未直接依赖其服务 | 2026-11-05 |
 | 自研 Web 组件库 / 自研图表 | 否：无差异化收益 | 2026-11-05 |
 
 ## 4. 评审清单（每次 PR / 发版）
@@ -61,3 +65,4 @@
 | 日期 | 变更 | 原因 |
 | --- | --- | --- |
 | 2026-11-05 | 建立复用地图；锁定 openai/mcp/tenacity/structlog/typer/sse-starlette/Naive UI/promptfoo；ADR-7 改为采用 Naive UI；ADR-9 新增复用优先 | 用户设计原则：避免重复造轮子，设计不得弱于成熟开源 |
+| 2026-11-05 | M2.5：新增 `anthropic` 官方 SDK；新增厂商/模型注册表（自研，已评估 LiteLLM 不采用）；新增模型发现与缓存 | 用户要求完善 AI 厂商 API 与模型可选项 |

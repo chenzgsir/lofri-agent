@@ -2,8 +2,8 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2**。已可运行：SQLite 事件日志、线程状态机、租约与恢复、CLI、真实子进程 Worker（JSONL RPC + 心跳）、**LLM Agent 循环（OpenAI 兼容 + 工具调用 + 断点续跑）**。
-> 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
+> 当前状态：**S0 + M1.5 + M2 + M2.5**。已可运行：SQLite 事件日志、线程状态机、租约与恢复、CLI、真实子进程 Worker（JSONL RPC + 心跳）、LLM Agent 循环（OpenAI 兼容 + 工具调用 + 断点续跑）、**多厂商/多模型注册表与发现**。
+> 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ LLM 厂商：[docs/llm-providers.md](./docs/llm-providers.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
 
@@ -24,24 +24,32 @@ uv run lofri show <thread-id>
 
 `demo` 会创建一个临时工作区，用 scripted LLM 演示"Agent 调工具写文件 + 子进程被杀 + 恢复续跑"。
 
-## 接入 LLM
+## 支持的 LLM 厂商
 
-只需 OpenAI 兼容端点，Key 只在父进程（Worker 子进程拿不到）：
+内置 **18 个厂商/入口**：OpenAI、Anthropic、DeepSeek、Google Gemini、Groq、Mistral、xAI、Moonshot/Kimi、Qwen、GLM、SiliconFlow、OpenRouter、Together、Fireworks、Ollama、vLLM、LM Studio、Azure OpenAI，另支持 `custom`（任意 OpenAI 兼容端点）与 `scripted`（离线演示）。
+协议族：OpenAI 兼容 + Anthropic 原生 Messages + Azure。完整矩阵与新增厂商步骤见 [docs/llm-providers.md](./docs/llm-providers.md)。
+
+```bash
+uv run lofri llm providers                 # 厂商列表
+uv run lofri llm models --provider deepseek
+uv run lofri llm models --provider openai --refresh   # 实时拉取并缓存
+uv run lofri llm use deepseek --model deepseek-reasoner   # 持久化选择
+uv run lofri llm info                      # 当前解析结果
+uv run lofri llm test                      # 连通性 + token 计量
+uv run lofri run <thread-id> --provider openai --model gpt-4.1-mini
+```
+
+Key 只在父进程（Worker 子进程拿不到）；支持厂商标准环境变量（`DEEPSEEK_API_KEY`、`OPENAI_API_KEY`…）或 `LOFRI_LLM_API_KEY`：
 
 ```bash
 # Ollama（本机）
-export LOFRI_LLM_BASE_URL=http://127.0.0.1:11434/v1
+export LOFRI_LLM_PROVIDER=ollama
 export LOFRI_LLM_MODEL=qwen2.5:14b
-uv run lofri llm test          # 验证连通性
 
-# vLLM / DeepSeek / OpenAI 同理：
-# export LOFRI_LLM_BASE_URL=https://api.deepseek.com/v1
-# export LOFRI_LLM_MODEL=deepseek-chat
-# export LOFRI_LLM_API_KEY=sk-...
-
-uv run lofri project add demo --path .
-uv run lofri submit "写一个 hello.txt" --project demo
-uv run lofri run <thread-id>
+# 或任意 OpenAI 兼容端点
+export LOFRI_LLM_PROVIDER=custom
+export LOFRI_LLM_BASE_URL=http://127.0.0.1:9000/v1
+export LOFRI_LLM_MODEL=my-model
 ```
 
 ## 常用命令
@@ -53,7 +61,11 @@ uv run lofri run <thread-id>
 | `lofri project ls` | 项目列表 |
 | `lofri submit <title> --project <name> [--input <text>]` | 提交任务（Thread） |
 | `lofri run <thread-id> [--max-steps N] [--crash-after N]` | LLM Agent 循环；`--crash-after` 让 Worker 真实硬退出；`--fake` 回退 3 步假 Worker |
-| `lofri llm test` | 验证 OpenAI 兼容端点（连通性、模型名、token 用量） |
+| `lofri llm providers` | 厂商列表（协议、默认模型、Key 环境变量、base_url） |
+| `lofri llm models [--provider] [--refresh] [--tools-only]` | 模型目录（内置 + 实时拉取 + 本地缓存） |
+| `lofri llm use <provider> [--model] [--base-url]` | 持久化选择到 `<LOFRI_HOME>/llm.json` |
+| `lofri llm info` | 当前解析结果（provider/model/base/key/source） |
+| `lofri llm test [--provider] [--model]` | 验证端点（连通性、模型名、token 用量） |
 | `lofri recover [--force]` | 恢复过期租约，把 RUNNING 线程归位 |
 | `lofri show <thread-id> [--events N]` | 查看状态、步骤与事件 |
 | `lofri ls [--status S]` | 任务列表 |

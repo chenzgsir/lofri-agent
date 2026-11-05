@@ -1,0 +1,63 @@
+# Lofri 开源复用地图（Reuse Map）
+
+> 对应设计文档 §3.6、开发计划 M0-01 / G6。**本文件是硬约束**：新增依赖或自研模块必须先在此登记，评审时对照。
+> 原则：先搜后写；自研必须有对照基线；自研只允许在持久执行、授权审计、Ticket/Step 语义、上下文裁剪四块。
+> 维护：每季度做一次 Build vs Borrow 复盘，更新"是否可替换"。
+
+---
+
+## 1. 已锁定依赖（MVP）
+
+| 用途 | 采用 | 许可证（以锁文件复核） | 为什么用它 | 自研会错在哪 |
+| --- | --- | --- | --- | --- |
+| Web / API | FastAPI + Uvicorn + Pydantic | MIT / BSD-3 / MIT | 异步、SSE、校验齐全 | 无收益 |
+| 模型调用 | `openai` SDK（`base_url` 指向 Ollama/vLLM/OneAPI） | Apache-2.0 | 流式/重试/tool_calls 解析成熟 | 手写 SSE 与工具调用拼接必然出兼容 bug |
+| MCP | 官方 `mcp` SDK | MIT | 协议、传输、版本协商现成 | 手写 JSON-RPC/会话会随规范返工 |
+| 重试/退避 | tenacity | Apache-2.0 | 通用策略 | 手写易漏 jitter/取消 |
+| 日志 | structlog | Apache-2.0 / MIT | 结构化日志标准 | 无收益 |
+| CLI | typer | MIT | 参数/帮助生成 | 无收益 |
+| SSE | sse-starlette | BSD-3-Clause | EventSourceResponse 现成 | 手写事件循环/心跳易丢事件 |
+| 前端框架 | Vue3 + Vite | MIT | 用户既有经验 | — |
+| 前端组件 | Naive UI + vueuse + @tanstack/vue-query | MIT | 组件/主题/请求缓存现成 | 手写组件与 CSS 体系拖慢 MVP |
+| 图表 | ECharts（按需） | Apache-2.0 | 成熟 | 无收益 |
+| 可观测 | OpenTelemetry SDK | Apache-2.0 | 标准 trace/metric | 自写导出格式无意义 |
+| Trace UI（P1） | Langfuse（自托管） | MIT | 现成 UI/检索 | 自写 UI 成本高 |
+| 评测执行 | promptfoo | MIT | 评测/红队/CI 集成 | 自写评测执行器无差异化 |
+| 打包 | uv / pipx / docker compose | MIT / Apache-2.0 / Apache-2.0 | 成熟 | 无收益 |
+
+> 迁移器为**已批准的例外**：自研 ~60 行（无 ORM、单库、初始表 < 15 张），对照 yoyo-migrations / Alembic 后判断集成成本更高；v0.5 若表数 > 20 或需要复杂迁移，切换 Alembic。
+
+## 2. 自研模块（必须保留对照基线）
+
+| 自研模块 | 对照基线（开源） | 为什么它不够（一句话） | 替换路径 |
+| --- | --- | --- | --- |
+| 持久执行内核（事件日志/检查点/租约/恢复） | Temporal、Restate、DBOS、DeepSeek `dsh-superagent-prototype` | 单机零运维 + Step/租约同事务 + 离线交付；Temporal 重、DBOS 需 PG、原型绑 DSH | `EventStore` / `Scheduler` 接口；多机时接 Temporal/DBOS |
+| 授权与审计（Policy/Approval/Audit） | dsh-superagent（Gate+Mandate）、OPA | 必须与审批态、工具执行、事件日志同事务 | `PolicyEngine` 接口，可接 OPA/Cedar |
+| Ticket / Step / Attention 语义 | LangGraph checkpointer、dsh-superagent Ticket/Assignment | 都不提供"审批即退出、恢复续跑、多项目槽位"的组合 | `ThreadService` 接口 |
+| 上下文裁剪 | LangChain/LangGraph trim/summary、OpenAI Agents SDK sessions | 需与 taint 标记、artifact 落盘、摘要事件强耦合 | `ContextBuilder` 接口 |
+
+## 3. 已评估但未采用的候选（留档）
+
+| 候选 | 评估结论 | 日期 |
+| --- | --- | --- |
+| OpenAI Agents SDK（整体采用） | 否：其 session/trace 模型与 Ticket/Step/租约冲突；但借鉴 handoff/tool 校验思路；若未来做多 agent 可局部采用 | 2026-11-05 |
+| LangGraph（作为循环/检查点框架） | 否（MVP）：checkpointer 是图级状态，与我们的 Ticket 级恢复/审批退出语义重叠，缝合成两套状态机；借鉴其 interrupt/checkpoint 设计 | 2026-11-05 |
+| Temporal / Restate | 否（MVP）：运维/部署重量与"单机 5 分钟启动"冲突；保留为多机演进选项 | 2026-11-05 |
+| DBOS（Python 库） | 否：要求 PostgreSQL，违背 SQLite 单机承诺 | 2026-11-05 |
+| DeepSeek dsh-superagent（代码/运行时） | 否：TS + DSH bundle，且无沙箱、单仓库；只借鉴哲学与领域模型 | 2026-11-05 |
+| 自研 MCP 传输 / 自研 OpenAI 客户端 | 否：官方 SDK 已成熟，自研只增加兼容负担 | 2026-11-05 |
+| 自研 Web 组件库 / 自研图表 | 否：无差异化收益 | 2026-11-05 |
+
+## 4. 评审清单（每次 PR / 发版）
+
+- [ ] 新增依赖：许可证、最近发版、维护者、离线 wheel 可用性；
+- [ ] 新增自研模块：对照基线是否写明？"为什么开源不够"是否成立？
+- [ ] 是否有把 SDK 已有能力重写的代码（HTTP 解析、JSON-RPC、重试、SSE）？
+- [ ] 自研四模块之外是否出现新的"自研"？如有，是否满足三大差异化之一？
+- [ ] 季度复盘：自研项与开源最新版对照，能否替换？
+
+## 5. 变更记录
+
+| 日期 | 变更 | 原因 |
+| --- | --- | --- |
+| 2026-11-05 | 建立复用地图；锁定 openai/mcp/tenacity/structlog/typer/sse-starlette/Naive UI/promptfoo；ADR-7 改为采用 Naive UI；ADR-9 新增复用优先 | 用户设计原则：避免重复造轮子，设计不得弱于成熟开源 |

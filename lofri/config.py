@@ -1,0 +1,52 @@
+"""Application settings (env prefix ``LOFRI_``)."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime settings.
+
+    ``LOFRI_HOME`` overrides the data directory (default ``~/.lofri``).
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="LOFRI_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    home: Path = Field(default_factory=lambda: Path.home() / ".lofri")
+    db_name: str = "lofri.db"
+    lease_ttl_s: int = 30
+    heartbeat_s: int = 5
+    max_attempts: int = 3
+    log_level: str = "INFO"
+
+    @property
+    def db_path(self) -> Path:
+        return self.home / self.db_name
+
+    @property
+    def workspaces_dir(self) -> Path:
+        return self.home / "workspaces"
+
+    @property
+    def artifacts_dir(self) -> Path:
+        return self.home / "artifacts"
+
+    def ensure_dirs(self) -> None:
+        for directory in (self.home, self.workspaces_dir, self.artifacts_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Cached settings for CLI entry points; tests construct ``Settings`` directly."""
+    return Settings()

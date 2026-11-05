@@ -1,0 +1,328 @@
+"""Thread service: transactional commands over repositories + state machine."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from lofri.config import Settings
+from lofri.errors import ConflictError, NotFoundError
+from lofri.events.models import Event, EventType
+from lofri.store import (
+    repo_artifacts,
+    repo_events,
+    repo_leases,
+    repo_projects,
+    repo_steps,
+    repo_threads,
+)
+from lofri.store.db import Database
+
+
+class ThreadService:
+    def __init__(self, db: Database, *, max_attempts: int = 3) -> None:
+        self.db = db
+        self.max_attempts = max_attempts
+
+    # ---------------------------------------------------------------- projects
+    def create_project(self, name: str, workspace_dir: str | Path) -> str:
+        workspace = Path(workspace_dir).expanduser().resolve()
+        workspace.mkdir(parents=True, exist_ok=True)
+        with self.db.transaction() as conn:
+            if repo_projects.get_project_by_name(conn, name) is not None:
+                raise ConflictError(f"project already exists: {name}")
+            return repo_projects.create_project(conn, name=name, workspace_dir=str(workspace))
+
+    def ensure_project(self, name: str, workspace_dir: str | Path) -> str:
+        existing = self.get_project_by_name(name)
+        if existing is not None:
+            return str(existing["id"])
+        return self.create_project(name, workspace_dir)
+
+    def get_project_by_name(self, name: str) -> sqlite3.Row | None:
+        return repo_projects.get_project_by_name(self.db.conn, name)
+
+    def list_projects(self) -> list[sqlite3.Row]:
+        return repo_projects.list_projects(self.db.conn)
+
+    # ----------------------------------------------------------------- threads
+    def create_thread(
+        self,
+        *,
+        project_name: str,
+        title: str,
+        goal: str,
+        priority: int = 1,
+        budget_tokens: int = 200_000,
+        max_wall_seconds: int = 1800,
+    ) -> str:
+        with self.db.transaction() as conn:
+            project = repo_projects.get_project_by_name(conn, project_name)
+            if project is None:
+                raise NotFoundError(f"project not found: {project_name}")
+            thread_id = repo_threads.create_thread(
+                conn,
+                project_id=str(project["id"]),
+                title=title,
+                input_json=json.dumps({"goal": goal}, ensure_ascii=False),
+                priority=priority,
+                budget_tokens=budget_tokens,
+                max_wall_seconds=max_wall_seconds,
+            )
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.THREAD_CREATED,
+                actor="user",
+                payload={"title": title, "project": project_name},
+            )
+            return thread_id
+
+    def get_thread(self, thread_id: str) -> sqlite3.Row | None:
+        return repo_threads.get_thread_with_project(self.db.conn, thread_id)
+
+    def list_threads(
+        self,
+        *,
+        status: str | None = None,
+        project_id: str | None = None,
+        limit: int = 50,
+    ) -> list[sqlite3.Row]:
+        return repo_threads.list_threads(
+            self.db.conn, status=status, project_id=project_id, limit=limit
+        )
+
+    def last_finished_step(self, thread_id: str) -> int:
+        return repo_steps.last_finished_step(self.db.conn, thread_id)
+
+    def list_steps(self, thread_id: str) -> list[sqlite3.Row]:
+        return repo_steps.list_steps(self.db.conn, thread_id)
+
+    def list_events(self, thread_id: str, *, after_seq: int = 0, limit: int = 200) -> list[Event]:
+        return repo_events.list_events(
+            self.db.conn, thread_id=thread_id, after_seq=after_seq, limit=limit
+        )
+
+    def list_artifacts(self, thread_id: str) -> list[sqlite3.Row]:
+        return repo_artifacts.list_artifacts(self.db.conn, thread_id)
+
+    # ---------------------------------------------------------------- lifecycle
+    def claim(self, thread_id: str, owner: str, *, ttl_s: float = 30) -> bool:
+        """PENDING -> RUNNING with a lease. Returns False if another live owner holds it."""
+        with self.db.transaction() as conn:
+            thread = repo_threads.get_thread(conn, thread_id)
+            if thread is None:
+                raise NotFoundError(f"thread not found: {thread_id}")
+            if thread["status"] != "PENDING":
+                raise ConflictError(f"thread {thread_id} is {thread['status']}, expected PENDING")
+            resource = repo_leases.thread_resource(thread_id)
+            if not repo_leases.try_acquire(
+                conn, resource=resource, owner=owner, ttl_s=ttl_s, run_id=owner
+            ):
+                return False
+            attempt = int(thread["attempt"]) + 1
+            ok = repo_threads.update_status_cas(
+                conn,
+                thread_id,
+                "PENDING",
+                "RUNNING",
+                set_started=True,
+                attempt=attempt,
+            )
+            if not ok:
+                raise ConflictError(f"thread {thread_id} changed while claiming")
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.SCHEDULER_CLAIMED,
+                actor="scheduler",
+                payload={"owner": owner, "attempt": attempt},
+            )
+        return True
+
+    def heartbeat(self, thread_id: str, owner: str, *, ttl_s: float = 30) -> bool:
+        return repo_leases.heartbeat(
+            self.db.conn,
+            resource=repo_leases.thread_resource(thread_id),
+            owner=owner,
+            ttl_s=ttl_s,
+        )
+
+    def begin_step(self, thread_id: str, step_no: int, *, phase: str = "llm") -> tuple[str, int]:
+        with self.db.transaction() as conn:
+            thread = repo_threads.get_thread(conn, thread_id)
+            if thread is None:
+                raise NotFoundError(f"thread not found: {thread_id}")
+            if thread["status"] != "RUNNING":
+                raise ConflictError(f"thread {thread_id} is {thread['status']}, expected RUNNING")
+            attempt = int(thread["attempt"])
+            step_id = repo_steps.begin_step(
+                conn,
+                thread_id=thread_id,
+                step_no=step_no,
+                attempt=attempt,
+                phase=phase,
+            )
+            repo_threads.set_last_step(conn, thread_id, step_no)
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.STEP_STARTED,
+                actor="worker",
+                step_id=step_id,
+                payload={"step_no": step_no, "attempt": attempt, "phase": phase},
+            )
+            return step_id, attempt
+
+    def finish_step(
+        self,
+        thread_id: str,
+        step_no: int,
+        attempt: int,
+        *,
+        status: str = "succeeded",
+        output: dict[str, Any] | None = None,
+    ) -> None:
+        with self.db.transaction() as conn:
+            output_json = json.dumps(output, ensure_ascii=False) if output is not None else None
+            step_id_row = conn.execute(
+                "SELECT id FROM steps WHERE thread_id = ? AND step_no = ? AND attempt = ?",
+                (thread_id, step_no, attempt),
+            ).fetchone()
+            if step_id_row is None:
+                raise NotFoundError(f"step {step_no} attempt {attempt} not found")
+            step_id = str(step_id_row["id"])
+            repo_steps.finish_step(
+                conn,
+                thread_id=thread_id,
+                step_no=step_no,
+                attempt=attempt,
+                status=status,
+                output_json=output_json,
+            )
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.STEP_FINISHED,
+                actor="worker",
+                step_id=step_id,
+                payload={"step_no": step_no, "attempt": attempt, "status": status},
+            )
+
+    def write_artifact(self, thread_id: str, step_id: str | None, name: str, content: str) -> str:
+        """Write a file into the project workspace and record it (I/O outside the tx)."""
+        thread = self.get_thread(thread_id)
+        if thread is None:
+            raise NotFoundError(f"thread not found: {thread_id}")
+        workspace = Path(str(thread["workspace_dir"])).resolve()
+        workspace.mkdir(parents=True, exist_ok=True)
+        safe_name = Path(name).name
+        target = (workspace / safe_name).resolve()
+        if workspace not in target.parents and target != workspace:
+            raise ConflictError(f"artifact escapes workspace: {name}")
+        data = content.encode("utf-8")
+        target.write_bytes(data)
+        rel_path = target.relative_to(workspace).as_posix()
+        with self.db.transaction() as conn:
+            artifact_id = repo_artifacts.insert_artifact(
+                conn,
+                thread_id=thread_id,
+                step_id=step_id,
+                kind="file",
+                name=safe_name,
+                rel_path=rel_path,
+                content=data,
+            )
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.ARTIFACT_CREATED,
+                actor="worker",
+                step_id=step_id,
+                payload={"name": safe_name, "path": rel_path, "size": len(data)},
+            )
+            return artifact_id
+
+    def transition(
+        self,
+        thread_id: str,
+        trigger: str,
+        *,
+        actor: str = "system",
+        extra: dict[str, Any] | None = None,
+    ) -> str:
+        from lofri.service.state_machine import next_status
+
+        with self.db.transaction() as conn:
+            thread = repo_threads.get_thread(conn, thread_id)
+            if thread is None:
+                raise NotFoundError(f"thread not found: {thread_id}")
+            current = str(thread["status"])
+            target = next_status(current, trigger)
+            set_ended = target in {"COMPLETED", "FAILED", "CANCELLED"}
+            ok = repo_threads.update_status_cas(
+                conn,
+                thread_id,
+                current,
+                target,
+                error=(extra or {}).get("error") if target == "FAILED" else None,
+                set_ended=set_ended,
+            )
+            if not ok:
+                raise ConflictError(f"thread {thread_id} changed concurrently")
+            payload: dict[str, Any] = {"from": current, "to": target, "trigger": trigger}
+            payload.update(extra or {})
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.THREAD_STATUS_CHANGED,
+                actor=actor,
+                payload=payload,
+            )
+            if set_ended:
+                repo_leases.release(conn, repo_leases.thread_resource(thread_id))
+        return target
+
+    def complete(self, thread_id: str, *, actor: str = "worker", summary: str = "") -> str:
+        target = self.transition(thread_id, "complete", actor=actor, extra={"summary": summary})
+        with self.db.transaction() as conn:
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.THREAD_COMPLETED,
+                actor=actor,
+                payload={"summary": summary},
+            )
+        return target
+
+    def fail(self, thread_id: str, error: str, *, actor: str = "worker") -> str:
+        target = self.transition(thread_id, "fail", actor=actor, extra={"error": error})
+        with self.db.transaction() as conn:
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.THREAD_FAILED,
+                actor=actor,
+                payload={"error": error},
+            )
+        return target
+
+    def recover(self, *, force: bool = False) -> list[str]:
+        from lofri.scheduler.recovery import recover
+
+        return recover(self.db, force=force, max_attempts=self.max_attempts)
+
+    # ---------------------------------------------------------------- helpers
+    def recover_leases(self) -> list[sqlite3.Row]:
+        return repo_leases.list_leases(self.db.conn)
+
+
+def service_for(settings: Settings) -> ThreadService:
+    from lofri.store import apply_migrations
+
+    settings.ensure_dirs()
+    db = Database(settings.db_path)
+    apply_migrations(db)
+    return ThreadService(db, max_attempts=settings.max_attempts)

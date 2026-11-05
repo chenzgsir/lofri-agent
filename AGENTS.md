@@ -1,0 +1,43 @@
+# AGENTS.md — Lofri 开发约定
+
+本文件是给编码 Agent（以及人类贡献者）的工作约定。实现前先读：
+
+- 设计文档：`design_proposal.md`（产品/架构）
+- 开发计划：`development_plan.md`（里程碑/估时）
+- 复用地图：`docs/reuse-map.md`（**先搜后写**，避免重复造轮子）
+- 工程细化：`docs/research/mvp-engineering.md`（DDL/状态机/API/ADR）
+
+## 硬约束
+
+1. **复用优先**：新增依赖/自研模块前，先看 `docs/reuse-map.md`；能用 `openai` / `mcp` / `typer` / `tenacity` / `structlog` / Naive UI / promptfoo / OTel 的，一律不自研。自研只允许在：持久执行内核、授权与审计、Ticket/Step 语义、上下文裁剪。
+2. **SQL 只在 `lofri/store/`**：业务层（service/scheduler/runner/cli）不得直接执行 SQL。
+3. **持久化/并发改动必须带故障注入测试**：崩溃点（`kill -9` 等价）、租约并发、重放、半写。
+4. **状态迁移只能走 `service/state_machine.py` + `ThreadService.transition`**：禁止直接 `UPDATE threads.status`。
+5. **事件不可变**：`events` 表只追加；任何状态变化必须在同一事务内写事件。
+6. **幂等**：步骤键 `sha256(thread|step_no|attempt)`、工具键用规范化参数；`at_most_once` 工具恢复后置 `unknown`，绝不自动重试。
+7. **不引入新的重依赖**（ORM/消息队列/Web 框架替换）除非更新 `docs/reuse-map.md` 并在 PR 说明对照基线。
+
+## 命令
+
+```bash
+uv sync
+uv run ruff check .
+uv run mypy lofri
+uv run pytest
+uv run lofri demo
+```
+
+## 目录约定
+
+- `lofri/store/`：连接、迁移、Repository（SQL 唯一出口）
+- `lofri/service/`：状态机、线程/项目服务
+- `lofri/scheduler/`：租约、恢复、后续调度循环
+- `lofri/runner/`：Worker 逻辑（当前为 Fake，M1.5 换成子进程 + JSONL RPC）
+- `lofri/events/`：事件类型与信封
+
+## 提交前检查
+
+- [ ] `ruff` / `mypy` / `pytest` 全绿
+- [ ] 新增行为有测试；持久化/恢复路径有故障注入用例
+- [ ] 未绕过状态机与事件日志
+- [ ] 新依赖已过复用审计（许可证/维护状态/离线可用）

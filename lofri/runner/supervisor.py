@@ -1,0 +1,320 @@
+"""Worker supervisor: owns the lease, spawns the worker subprocess, checkpoints via RPC.
+
+Design notes
+------------
+* The parent is the only DB writer. The child asks for checkpoints, never opens
+  SQLite itself.
+* Heartbeats: the parent pings the child and renews the thread lease. A child
+  that stops answering is killed and left as RUNNING for ``recover``.
+* A worker that exits non-zero is a crash: state stays RUNNING (lease retained)
+  so recovery can interrupt in-flight steps and requeue the thread.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+
+from lofri.errors import (
+    ConflictError,
+    LeaseLost,
+    RpcError,
+    WorkerCrashed,
+    WorkerError,
+    WorkerTimeout,
+)
+from lofri.events.models import EventType
+from lofri.ids import new_id
+from lofri.service.state_machine import TERMINAL
+from lofri.service.thread_service import ThreadService
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_CHILD_CMD = ["-m", "lofri.runner"]
+
+
+class WorkerSupervisor:
+    def __init__(
+        self,
+        service: ThreadService,
+        thread_id: str,
+        *,
+        steps: int = 3,
+        crash_after: int | None = None,
+        hang_at: int | None = None,
+        sleep_s: float = 0.0,
+        heartbeat_s: float = 5.0,
+        timeout_s: float = 30.0,
+        lease_ttl_s: float = 30.0,
+        python: str | None = None,
+        cwd: Path | None = None,
+        owner: str | None = None,
+    ) -> None:
+        self.service = service
+        self.thread_id = thread_id
+        self.steps = steps
+        self.crash_after = crash_after
+        self.hang_at = hang_at
+        self.sleep_s = sleep_s
+        self.heartbeat_s = heartbeat_s
+        self.timeout_s = timeout_s
+        self.lease_ttl_s = lease_ttl_s
+        self.python = python or sys.executable
+        self.cwd = cwd or REPO_ROOT
+        self.owner = owner or new_id("run")
+
+        self._proc: subprocess.Popen[str] | None = None
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        self._stderr: deque[str] = deque(maxlen=100)
+        self._last_activity = 0.0
+        self._last_ping = 0.0
+        self._exit_code: int | None = None
+        self._exit_recorded = False
+
+    # ------------------------------------------------------------------ public
+    def run(self) -> str:
+        try:
+            return self._run()
+        finally:
+            self._cleanup()
+
+    # ------------------------------------------------------------------- inner
+    def _run(self) -> str:
+        thread = self.service.get_thread(self.thread_id)
+        if thread is None:
+            raise WorkerError(f"thread not found: {self.thread_id}")
+        status = str(thread["status"])
+        if status in TERMINAL:
+            raise ConflictError(f"thread is already {status}")
+        if status != "PENDING":
+            raise ConflictError(f"thread is {status}; run `lofri recover --force` first")
+
+        if not self.service.claim(self.thread_id, self.owner, ttl_s=self.lease_ttl_s):
+            raise ConflictError("another worker holds the lease")
+
+        self._spawn()
+        self._append_event(
+            EventType.WORKER_STARTED,
+            {"pid": self._proc.pid if self._proc else None, "owner": self.owner},
+        )
+        now = time.monotonic()
+        self._last_activity = now
+        self._last_ping = now
+
+        while True:
+            now = time.monotonic()
+            inactive = now - self._last_activity
+            if inactive > self.timeout_s:
+                raise WorkerTimeout(self.timeout_s)
+            wait = min(self.heartbeat_s, self.timeout_s - inactive)
+            try:
+                line = self._lines.get(timeout=max(0.01, wait))
+            except queue.Empty:
+                self._heartbeat(now)
+                continue
+            if line is None:
+                break
+            self._last_activity = time.monotonic()
+            self._handle_line(line)
+
+        self._wait_for_exit()
+        self._append_event(
+            EventType.WORKER_EXITED,
+            {"exit_code": self._exit_code, "stderr": list(self._stderr)[-5:]},
+        )
+        self._exit_recorded = True
+        if self._exit_code != 0:
+            raise WorkerCrashed(self._exit_code or -1, "\n".join(self._stderr))
+        thread = self.service.get_thread(self.thread_id)
+        if thread is None or thread["status"] != "COMPLETED":
+            raise WorkerError("worker exited cleanly without completing the thread")
+        return "COMPLETED"
+
+    def _spawn(self) -> None:
+        command = [self.python, *_CHILD_CMD, "--thread", self.thread_id]
+        if self.crash_after is not None:
+            command += ["--crash-at", str(self.crash_after)]
+        if self.hang_at is not None:
+            command += ["--hang-at", str(self.hang_at)]
+        if self.sleep_s:
+            command += ["--sleep", str(self.sleep_s)]
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        self._proc = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            cwd=str(self.cwd),
+            env=env,
+        )
+        threading.Thread(target=self._read_stdout, daemon=True).start()
+        threading.Thread(target=self._read_stderr, daemon=True).start()
+
+    def _read_stdout(self) -> None:
+        assert self._proc is not None and self._proc.stdout is not None
+        try:
+            for line in self._proc.stdout:
+                self._lines.put(line.rstrip("\n"))
+        finally:
+            self._lines.put(None)
+
+    def _read_stderr(self) -> None:
+        if self._proc is None or self._proc.stderr is None:
+            return
+        for line in self._proc.stderr:
+            self._stderr.append(line.rstrip("\n"))
+
+    def _handle_line(self, line: str) -> None:
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise RpcError(f"invalid frame from worker: {line[:200]!r}") from exc
+        kind = message.get("t")
+        if kind in {"hello", "pong", "bye"}:
+            return
+        if kind == "req":
+            self._handle_request(message)
+            return
+        raise RpcError(f"unexpected frame type: {kind!r}")
+
+    def _handle_request(self, message: dict[str, Any]) -> None:
+        request_id = message.get("id")
+        method = str(message.get("method", ""))
+        params = message.get("params") or {}
+        try:
+            result = self._dispatch(method, params)
+        except Exception as exc:  # keep child honest, then fail the run
+            self._reply(request_id, ok=False, error=f"{type(exc).__name__}: {exc}")
+            raise WorkerError(f"checkpoint {method} failed: {exc}") from exc
+        self._reply(request_id, ok=True, result=result)
+
+    def _dispatch(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "bootstrap":
+            return {
+                "start_step": self.service.last_finished_step(self.thread_id) + 1,
+                "total_steps": self.steps,
+            }
+        if method == "step.begin":
+            step_id, attempt = self.service.begin_step(
+                self.thread_id,
+                int(params["step_no"]),
+                phase=str(params.get("phase", "llm")),
+            )
+            return {"step_id": step_id, "attempt": attempt}
+        if method == "step.finish":
+            self.service.finish_step(
+                self.thread_id,
+                int(params["step_no"]),
+                int(params.get("attempt", 1)),
+                status=str(params.get("status", "succeeded")),
+            )
+            return {}
+        if method == "artifact.write":
+            artifact_id = self.service.write_artifact(
+                self.thread_id,
+                params.get("step_id"),
+                str(params["name"]),
+                str(params["content"]),
+            )
+            return {"artifact_id": artifact_id}
+        if method == "thread.complete":
+            status = self.service.complete(
+                self.thread_id, actor="worker", summary=str(params.get("summary", ""))
+            )
+            return {"status": status}
+        raise RpcError(f"unknown RPC method: {method}")
+
+    def _reply(
+        self,
+        request_id: Any,
+        *,
+        ok: bool,
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        message: dict[str, Any] = {"t": "res", "id": request_id, "ok": ok}
+        if ok:
+            message["result"] = result or {}
+        else:
+            message["error"] = error or "unknown error"
+        self._send(message)
+
+    def _send(self, message: dict[str, Any]) -> None:
+        assert self._proc is not None and self._proc.stdin is not None
+        try:
+            self._proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+            self._proc.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            raise WorkerError(f"failed to send to worker: {exc}") from exc
+
+    def _heartbeat(self, now: float) -> None:
+        if now - self._last_ping < self.heartbeat_s:
+            return
+        self._last_ping = now
+        self._send({"t": "ping", "ts": now})
+        if not self.service.heartbeat(self.thread_id, self.owner, ttl_s=self.lease_ttl_s):
+            self._kill()
+            raise LeaseLost(f"lease lost for {self.thread_id}")
+
+    def _wait_for_exit(self) -> None:
+        assert self._proc is not None
+        try:
+            self._exit_code = self._proc.wait(timeout=10)
+        except subprocess.TimeoutExpired as exc:
+            self._kill()
+            raise WorkerError("worker did not exit after clean shutdown") from exc
+
+    def _append_event(self, event_type: EventType, payload: dict[str, Any]) -> None:
+        self.service.append_event(
+            self.thread_id,
+            event_type,
+            actor="supervisor",
+            payload=payload,
+        )
+
+    def _kill(self) -> None:
+        if self._proc is None:
+            return
+        if self._proc.poll() is None:
+            with suppress(OSError):
+                self._proc.kill()
+        with suppress(subprocess.TimeoutExpired):
+            self._proc.wait(timeout=5)
+
+    def _cleanup(self) -> None:
+        proc = self._proc
+        if proc is None:
+            return
+        if proc.poll() is None:
+            self._kill()
+        if not self._exit_recorded:
+            self._exit_recorded = True
+            if self._exit_code is None:
+                self._exit_code = proc.poll()
+            self._append_event(
+                EventType.WORKER_EXITED,
+                {
+                    "exit_code": self._exit_code,
+                    "stderr": list(self._stderr)[-5:],
+                    "reason": "supervisor_cleanup",
+                },
+            )
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            close = getattr(stream, "close", None)
+            if close is not None:
+                with suppress(OSError):
+                    close()

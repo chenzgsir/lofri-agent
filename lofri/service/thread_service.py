@@ -314,6 +314,25 @@ class ThreadService:
 
         return recover(self.db, force=force, max_attempts=self.max_attempts)
 
+    def append_event(
+        self,
+        thread_id: str,
+        event_type: str,
+        *,
+        actor: str = "system",
+        payload: dict[str, Any] | None = None,
+        step_id: str | None = None,
+    ) -> Event:
+        with self.db.transaction() as conn:
+            return repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=event_type,
+                actor=actor,
+                payload=payload,
+                step_id=step_id,
+            )
+
     # ---------------------------------------------------------------- helpers
     def recover_leases(self) -> list[sqlite3.Row]:
         return repo_leases.list_leases(self.db.conn)

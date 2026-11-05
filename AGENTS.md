@@ -32,7 +32,8 @@ uv run lofri demo
 - `lofri/store/`：连接、迁移、Repository（SQL 唯一出口）
 - `lofri/service/`：状态机、线程/项目服务
 - `lofri/scheduler/`：租约、恢复、后续调度循环
-- `lofri/runner/`：Worker 逻辑（当前为 Fake，M1.5 换成子进程 + JSONL RPC）
+- `lofri/rpc/`：父 ↔ 子 JSONL RPC 帧
+- `lofri/runner/`：`supervisor.py`（父进程：租约/心跳/超时/RPC 分发）、`worker_main.py`（子进程：ReAct/Fake 执行）、`fake.py`（进程内测试用）
 - `lofri/events/`：事件类型与信封
 
 ## 提交前检查

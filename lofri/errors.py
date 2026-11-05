@@ -32,3 +32,29 @@ class LeaseError(LofriError):
 
 class SimulatedCrash(LofriError):
     """Raised by the fake runner to emulate a hard kill at a given step."""
+
+
+class RpcError(LofriError):
+    """Malformed or failed RPC exchange."""
+
+
+class WorkerError(LofriError):
+    """Worker process failed in a way that leaves the thread recoverable."""
+
+
+class WorkerCrashed(WorkerError):
+    def __init__(self, exit_code: int, stderr_tail: str = "") -> None:
+        super().__init__(f"worker crashed with exit code {exit_code}")
+        self.exit_code = exit_code
+        self.stderr_tail = stderr_tail
+
+
+class WorkerTimeout(WorkerError):
+    def __init__(self, timeout_s: float) -> None:
+        super().__init__(f"worker inactive for more than {timeout_s:.1f}s")
+        self.timeout_s = timeout_s
+
+
+class LeaseLost(WorkerError):
+    """The supervisor no longer owns the thread lease."""
+

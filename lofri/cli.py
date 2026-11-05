@@ -12,8 +12,15 @@ import typer
 
 from lofri import __version__
 from lofri.config import get_settings
-from lofri.errors import LofriError, SimulatedCrash
+from lofri.errors import (
+    LeaseLost,
+    LofriError,
+    SimulatedCrash,
+    WorkerCrashed,
+    WorkerTimeout,
+)
 from lofri.runner.fake import FakeRunner
+from lofri.runner.supervisor import WorkerSupervisor
 from lofri.service.thread_service import ThreadService, service_for
 from lofri.store.migrate import current_version
 
@@ -141,20 +148,60 @@ def submit(
 @app.command()
 def run(
     thread_id: str = typer.Argument(..., help="Thread id."),
-    steps: int = typer.Option(3, "--steps", help="Total fake steps."),
+    steps: int = typer.Option(3, "--steps", help="Total steps."),
     crash_after: int | None = typer.Option(
-        None, "--crash-after", help="Simulate a hard crash after starting this step."
+        None, "--crash-after", help="Worker hard-exits at this step (real process crash)."
+    ),
+    in_process: bool = typer.Option(
+        False, "--in-process", help="Use the in-process fake runner (no subprocess)."
+    ),
+    heartbeat: float = typer.Option(5.0, "--heartbeat", help="Worker ping interval (seconds)."),
+    timeout: float = typer.Option(
+        30.0, "--timeout", help="Kill worker after inactivity (seconds)."
     ),
 ) -> None:
-    """Run a thread with the fake runner."""
+    """Run a thread in a worker subprocess (default) or in-process fake runner."""
+    settings = get_settings()
     with _service() as service:
-        runner = FakeRunner(service, thread_id)
+        if in_process:
+            runner = FakeRunner(service, thread_id)
+            try:
+                status = runner.run(steps=steps, crash_after=crash_after)
+            except SimulatedCrash as exc:
+                typer.echo(f"CRASHED: {exc}", err=True)
+                typer.echo(
+                    "state is RUNNING with a live lease; run `lofri recover --force`.",
+                    err=True,
+                )
+                raise typer.Exit(code=3) from exc
+            except LofriError as exc:
+                typer.echo(f"error: {exc}", err=True)
+                raise typer.Exit(code=2) from exc
+            typer.echo(f"{thread_id}  {status}")
+            return
+
+        supervisor = WorkerSupervisor(
+            service,
+            thread_id,
+            steps=steps,
+            crash_after=crash_after,
+            heartbeat_s=heartbeat,
+            timeout_s=timeout,
+            lease_ttl_s=settings.lease_ttl_s,
+        )
         try:
-            status = runner.run(steps=steps, crash_after=crash_after)
-        except SimulatedCrash as exc:
-            typer.echo(f"CRASHED: {exc}", err=True)
-            typer.echo("state is RUNNING with a live lease; run `lofri recover --force`.", err=True)
+            status = supervisor.run()
+        except WorkerCrashed as exc:
+            typer.echo(f"CRASHED: {exc} (exit code {exc.exit_code})", err=True)
+            typer.echo("state is RUNNING; run `lofri recover --force`.", err=True)
             raise typer.Exit(code=3) from exc
+        except WorkerTimeout as exc:
+            typer.echo(f"TIMEOUT: {exc}", err=True)
+            typer.echo("worker killed; state is RUNNING; run `lofri recover --force`.", err=True)
+            raise typer.Exit(code=4) from exc
+        except LeaseLost as exc:
+            typer.echo(f"LEASE LOST: {exc}", err=True)
+            raise typer.Exit(code=5) from exc
         except LofriError as exc:
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(code=2) from exc
@@ -224,11 +271,15 @@ def doctor() -> None:
     typer.echo(f"tables   {len(tables)}: {', '.join(tables)}")
     typer.echo(f"threads  {threads['n'] if threads else 0}")
     typer.echo(f"leases   {leases['n'] if leases else 0}")
+    typer.echo(
+        f"worker   heartbeat {settings.worker_heartbeat_s}s, "
+        f"timeout {settings.worker_timeout_s}s"
+    )
 
 
 @app.command()
 def demo() -> None:
-    """End-to-end demo: submit → crash → recover → resume → complete."""
+    """End-to-end demo: submit → real worker crash → recover → resume → complete."""
     settings = get_settings()
     settings.ensure_dirs()
     with _service() as service:
@@ -240,11 +291,19 @@ def demo() -> None:
             goal="write hello.txt then finish",
         )
         typer.echo(f"1) submitted {thread_id}")
-        typer.echo("2) running; will crash after step 1")
-        runner = FakeRunner(service, thread_id)
+        typer.echo("2) spawning worker subprocess; it will hard-exit at step 1 (kill -9 semantics)")
+        supervisor = WorkerSupervisor(
+            service,
+            thread_id,
+            steps=3,
+            crash_after=1,
+            heartbeat_s=1.0,
+            timeout_s=15.0,
+            lease_ttl_s=settings.lease_ttl_s,
+        )
         try:
-            runner.run(steps=3, crash_after=1)
-        except SimulatedCrash as exc:
+            supervisor.run()
+        except WorkerCrashed as exc:
             typer.echo(f"   CRASHED: {exc}")
         crashed = service.get_thread(thread_id)
         typer.echo(f"   status after crash: {crashed['status'] if crashed else '?'}")
@@ -253,8 +312,15 @@ def demo() -> None:
         typer.echo(f"   recovered: {', '.join(recovered) or 'none'}")
         after = service.get_thread(thread_id)
         typer.echo(f"   status after recover: {after['status'] if after else '?'}")
-        typer.echo("4) resuming from the last checkpoint")
-        status = FakeRunner(service, thread_id).run(steps=3)
+        typer.echo("4) resuming in a fresh worker from the last checkpoint")
+        status = WorkerSupervisor(
+            service,
+            thread_id,
+            steps=3,
+            heartbeat_s=1.0,
+            timeout_s=15.0,
+            lease_ttl_s=settings.lease_ttl_s,
+        ).run()
         typer.echo(f"   final status: {status}")
         typer.echo("5) detail:")
         _print_thread(service, thread_id, events=50)

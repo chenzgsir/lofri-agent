@@ -512,6 +512,35 @@ def llm_test(
 
 
 @app.command()
+def web(
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind host."),
+    port: int = typer.Option(8420, "--port", help="Bind port."),
+    open_browser: bool = typer.Option(False, "--open", help="Open the UI in a browser."),
+) -> None:
+    """Start the local web API + UI (http://127.0.0.1:8420)."""
+    import uvicorn
+
+    from lofri.server.app import DEFAULT_WEB_DIST, create_app
+
+    settings = get_settings()
+    settings.ensure_dirs()
+    application = create_app(settings=settings)
+    url = f"http://{host}:{port}"
+    typer.echo(f"Lofri web: {url}")
+    typer.echo(f"API docs:  {url}/api/docs")
+    if not (DEFAULT_WEB_DIST / "index.html").exists():
+        typer.echo(
+            "UI not built: cd web && pnpm install && pnpm build (restart afterwards)",
+            err=True,
+        )
+    if open_browser:
+        import webbrowser
+
+        webbrowser.open(url)
+    uvicorn.run(application, host=host, port=port, log_level="info")
+
+
+@app.command()
 def demo() -> None:
     """End-to-end demo: submit → real worker crash → recover → resume → complete."""
     settings = get_settings()

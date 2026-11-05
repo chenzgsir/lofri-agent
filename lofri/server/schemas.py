@@ -1,0 +1,154 @@
+"""HTTP schemas for the local web API."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class CreateProjectRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    path: str = Field(min_length=1)
+    max_parallel: int = Field(default=2, ge=1, le=64)
+
+
+class ProjectOut(BaseModel):
+    id: str
+    name: str
+    workspace_dir: str
+    max_parallel: int
+    created_at: str
+    thread_count: int = 0
+
+
+class CreateThreadRequest(BaseModel):
+    project: str
+    title: str = Field(min_length=1, max_length=200)
+    goal: str = ""
+    priority: int = Field(default=1, ge=0, le=9)
+
+
+class ThreadSummary(BaseModel):
+    id: str
+    project_id: str
+    project_name: str | None = None
+    title: str
+    status: str
+    attempt: int
+    priority: int
+    used_tokens: int
+    created_at: str
+    updated_at: str
+    summary: str = ""
+
+
+class StepOut(BaseModel):
+    step_no: int
+    attempt: int
+    phase: str
+    status: str
+    started_at: str
+    ended_at: str | None = None
+    output: Any | None = None
+
+
+class ArtifactOut(BaseModel):
+    id: str
+    name: str
+    rel_path: str | None
+    size_bytes: int | None
+    created_at: str
+
+
+class MessageOut(BaseModel):
+    role: str
+    content: str | None = None
+    tool_calls: list[Any] | None = None
+    tool_call_id: str | None = None
+
+
+class EventOut(BaseModel):
+    id: str
+    seq: int
+    type: str
+    actor: str
+    step_id: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class RunRequest(BaseModel):
+    provider: str | None = None
+    model: str | None = None
+    mode: str = Field(default="agent", pattern="^(agent|fake)$")
+    max_steps: int = Field(default=12, ge=1, le=64)
+    crash_after: int | None = None
+
+
+class RunStatusOut(BaseModel):
+    thread_id: str
+    state: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    error: str | None = None
+    provider: str | None = None
+    model: str | None = None
+
+
+class LlmInfoOut(BaseModel):
+    configured: bool
+    provider: str | None = None
+    label: str | None = None
+    protocol: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+    masked_key: str | None = None
+    key_source: str | None = None
+    source: str | None = None
+    error: str | None = None
+
+
+class ProviderOut(BaseModel):
+    id: str
+    label: str
+    protocol: str
+    base_url: str | None
+    default_model: str
+    api_key_envs: list[str]
+    requires_api_key: bool
+    model_count: int
+
+
+class ModelOut(BaseModel):
+    id: str
+    context_window: int | None = None
+    max_output: int | None = None
+    tools: bool = True
+    vision: bool = False
+    known: bool = True
+
+
+class UseLlmRequest(BaseModel):
+    provider: str
+    model: str | None = None
+
+
+class TestLlmResponse(BaseModel):
+    ok: bool
+    provider: str | None = None
+    model: str | None = None
+    reply: str | None = None
+    latency_ms: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    error: str | None = None
+
+
+class HealthOut(BaseModel):
+    status: str
+    version: str
+    db: str
+    schema_version: int
+    ui_available: bool
+    llm: LlmInfoOut

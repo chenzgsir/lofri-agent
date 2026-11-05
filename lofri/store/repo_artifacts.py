@@ -55,3 +55,7 @@ def list_artifacts(conn: sqlite3.Connection, thread_id: str) -> list[sqlite3.Row
             (thread_id,),
         ).fetchall()
     )
+
+
+def get_artifact(conn: sqlite3.Connection, artifact_id: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM artifacts WHERE id = ?", (artifact_id,)).fetchone()

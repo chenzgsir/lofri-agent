@@ -1,4 +1,4 @@
-# LLM 厂商与模型选项（M2.5）
+﻿# LLM 厂商与模型选项（M2.5）
 
 > 目标：让 Lofri 的模型入口像成熟 Agent 一样可用——**选厂商、选模型、换 base_url、换 key、看能力、拉实时模型列表**，而不是只写死一个 OpenAI 兼容客户端。
 > 代码：`lofri/llm/registry.py`（厂商/模型注册表）、`lofri/llm/client.py`（协议适配）、`lofri/llm/discovery.py`（模型发现）。

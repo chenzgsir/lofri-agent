@@ -1,0 +1,113 @@
+"""Background run manager: the web API and CLI share the same durable supervisor."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from lofri.config import Settings
+from lofri.errors import ConflictError, LofriError, NotFoundError
+from lofri.llm.client import LLMClient, build_llm
+from lofri.runner.supervisor import WorkerSupervisor
+from lofri.server.schemas import RunRequest
+from lofri.service.thread_service import ThreadService
+from lofri.timeutil import utcnow_iso
+
+LlmFactory = Callable[[Settings], LLMClient]
+
+
+@dataclass
+class RunRecord:
+    thread_id: str
+    state: str = "running"
+    started_at: str = ""
+    finished_at: str | None = None
+    error: str | None = None
+    provider: str | None = None
+    model: str | None = None
+
+
+class RunManager:
+    def __init__(
+        self,
+        service: ThreadService,
+        settings: Settings,
+        *,
+        llm_factory: LlmFactory = build_llm,
+    ) -> None:
+        self.service = service
+        self.settings = settings
+        self.llm_factory = llm_factory
+        self._lock = threading.Lock()
+        self._runs: dict[str, RunRecord] = {}
+
+    def get(self, thread_id: str) -> RunRecord | None:
+        return self._runs.get(thread_id)
+
+    def start(self, thread_id: str, request: RunRequest) -> RunRecord:
+        thread = self.service.get_thread(thread_id)
+        if thread is None:
+            raise NotFoundError(f"thread not found: {thread_id}")
+        with self._lock:
+            existing = self._runs.get(thread_id)
+            if existing is not None and existing.state == "running":
+                raise ConflictError("thread is already running in the web server")
+            settings = self.settings
+            updates: dict[str, object] = {}
+            if request.provider:
+                updates["llm_provider"] = request.provider
+            if request.model:
+                updates["llm_model"] = request.model
+            if updates:
+                settings = settings.model_copy(update=updates)
+            llm = None
+            if request.mode == "agent":
+                llm = self.llm_factory(settings)
+            record = RunRecord(
+                thread_id=thread_id,
+                started_at=utcnow_iso(),
+                provider=settings.llm_provider,
+                model=settings.llm_model,
+            )
+            self._runs[thread_id] = record
+
+        thread_obj = threading.Thread(
+            target=self._execute,
+            args=(record, request, llm),
+            daemon=True,
+            name=f"lofri-run-{thread_id}",
+        )
+        thread_obj.start()
+        return record
+
+    def _execute(self, record: RunRecord, request: RunRequest, llm: LLMClient | None) -> None:
+        try:
+            supervisor = WorkerSupervisor(
+                self.service,
+                record.thread_id,
+                mode=request.mode,
+                max_steps=request.max_steps,
+                crash_after=request.crash_after,
+                llm=llm,
+            )
+            supervisor.run()
+            record.state = "completed"
+        except LofriError as exc:
+            record.state = "error"
+            record.error = f"{type(exc).__name__}: {exc}"
+        except Exception as exc:  # keep the run visible in the UI
+            record.state = "error"
+            record.error = f"{type(exc).__name__}: {exc}"
+        finally:
+            record.finished_at = utcnow_iso()
+
+    def wait(self, thread_id: str, timeout_s: float = 10.0) -> RunRecord | None:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            record = self._runs.get(thread_id)
+            if record is not None and record.state != "running":
+                return record
+            time.sleep(0.05)
+        return self._runs.get(thread_id)

@@ -2,6 +2,50 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-05 · M4 Web API + UI 完成（可用界面）
+
+**目标**：从 CLI-only 推进到"打开浏览器就能建任务、看实时执行、切模型、下载产物"的完整交互。
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| REST API | `/api/v1`：health、projects、threads（创建/列表/详情/events/messages/artifacts）、run/recover/cancel、run 状态、LLM（info/providers/models/use/test）、artifact 下载 | `lofri/server/app.py` |
+| SSE 实时流 | `/threads/{id}/stream`：按 `seq` 回放 + 0.4s 轮询增量 + `done` 事件；UI 用 EventSource 实时追加 | `lofri/server/app.py` |
+| 服务端 Runner | `RunManager` 在 FastAPI 进程内启动后台 `WorkerSupervisor` 线程，复用同一持久化内核；run 状态可查 | `lofri/server/runs.py` |
+| Web UI | Vue3 + Naive UI + vue-router：仪表盘、任务列表/新建、任务详情（时间线/步骤/消息/产物）、项目、模型；深浅主题 | `web/src/**` |
+| 静态托管 | `lofri web` 启动 uvicorn，自动托管 `web/dist`；SPA 深链接回退；未构建时给出提示 | `lofri/cli.py` |
+| 测试 | 新增 5 个 API 用例（health、project/thread、run 全流程、SSE、错误） | `tests/test_api.py` |
+
+**实测证据（真实模型 + 真实 Web 流程）**
+
+- 通过 API 创建项目/任务并 `POST /threads/{id}/run`（`opencode-go / deepseek-v4.1-flash`）：
+  **COMPLETED（attempt=1，6 步，2083 tokens，1 个产物）**；
+  产物 `ui-hello.txt` 内容 `hello from the Lofri web UI`。
+- SSE 时间线可看到 `thread.created → scheduler.claimed → worker.started → step.started → llm.request → llm.usage → tool_call.result → thread.completed`。
+- 截图：`docs/screenshots/dashboard.png`、`docs/screenshots/thread-detail.png`、`docs/screenshots/models.png`。
+- 测试：**68 passed**（63 + 5 API）；ruff、mypy 全绿。
+
+**联调中发现并修复**
+
+- OpenCode Go 上游要求工具名 `^[a-zA-Z0-9_-]+$`，原 `fs.write` 被 400 拒绝 → 统一改为 `fs_write / fs_read / fs_list`，并在 `execute_tool` 保留旧名别名；测试与演示脚本同步更新。
+
+**仍未完成（M3/M5）**
+
+1. **审批 Gate 尚未实现**：UI 已有详情/时间线，但没有"待审批"卡片与暂停/恢复交互；这是 M3 的核心。
+2. 无鉴权（仅本地 127.0.0.1 使用）；SSE 用 DB 轮询而非进程内事件总线（单机可接受）。
+3. RunManager 状态在服务重启后丢失（线程本身可从 DB 恢复，但 UI 的 run 状态显示 idle）。
+4. 前端 bundle 810KB（Naive UI 全量）；未做路由级 code split。
+5. UI 暂不能设置 custom provider 的 base_url（只走环境变量/CLI）；无分页/搜索（任务列表最多 200）。
+6. 多标签页/长任务大量事件时未做虚拟滚动。
+
+**下一步（M3）**
+
+- Policy Engine + 审批 Gate + `shell.exec`/`git` 工具 + local 沙箱；UI 加"待审批"卡片与审批记录。
+- 然后 M5 场景模板（PR 预评审）与真实仓库演示。
+
+---
+
 ## 2026-11-05 · M2.6 真实模型联调完成（本机 DSH / OpenCode Go）
 
 **目标**：找到本机已有的 DeepSeek 大模型配置，并用它跑通真实模型 + 工具调用 + 持久执行。
@@ -27,7 +71,7 @@
 **实测证据**
 
 - `lofri llm test`：`reply=ok`，prompt=37 / completion=12，延迟 2250ms。
-- 真实 Agent 任务（`lofri run`，deepseek-v4.1-flash）：6 步（3 次 LLM + fs.write / fs.read / finish），**2123 tokens**，attempt=1 直接 COMPLETED；产物 `agent-hello.txt` 内容为 `hello from deepseek-v4.1-flash`。
+- 真实 Agent 任务（`lofri run`，deepseek-v4.1-flash）：6 步（3 次 LLM + fs_write / fs_read / finish），**2123 tokens**，attempt=1 直接 COMPLETED；产物 `agent-hello.txt` 内容为 `hello from deepseek-v4.1-flash`。
 - 说明：LLM Key 仍只在父进程；Worker 子进程只走 `llm.chat` RPC。
 
 **仍未完成（M3+）**
@@ -92,14 +136,14 @@
 | Agent 循环 | Worker 内 ReAct：LLM → tool_calls → 工具执行 → 工具结果 → 下一轮；`finish` 工具收尾；`max_steps` 熔断 | `lofri/runner/worker_main.py` |
 | 消息持久化 | `messages` 表保存模型可见历史；Worker 重启后从 DB 恢复上下文 | `lofri/store/repo_messages.py` |
 | 断点续跑 | 崩溃后若已有 assistant tool_call 但无 tool 结果，恢复时先执行 pending 调用；LLM 步骤未完成则重做 | `worker_main.py` + `test_agent.py` |
-| 工具 | `fs.read` / `fs.write` / `fs.list` / `finish`，父进程执行、路径 jail、写入记 artifact | `lofri/tools/runtime.py` |
+| 工具 | `fs_read` / `fs_write` / `fs_list` / `finish`，父进程执行、路径 jail、写入记 artifact | `lofri/tools/runtime.py` |
 | 记账 | `usage_ledger` 记录 prompt/completion tokens 与延迟；线程累计 `used_tokens` | `lofri/store/repo_usage.py` |
 | CLI | `run` 默认 Agent 模式（`--fake` 回退）；新增 `lofri llm test`；`doctor` 显示 LLM 配置 | `lofri/cli.py` |
 
 **验证结果**
 
 - 测试：**46 passed**（新增 LLM 3 例、Agent 4 例）；ruff、mypy 全绿。
-- `lofri demo`：scripted LLM + 真实子进程崩溃 → 恢复 → 重跑 → `fs.write` → `finish` → COMPLETED；事件含 `llm.request`、`llm.usage`、`tool_call.result`、`artifact.created`；tokens=82。
+- `lofri demo`：scripted LLM + 真实子进程崩溃 → 恢复 → 重跑 → `fs_write` → `finish` → COMPLETED；事件含 `llm.request`、`llm.usage`、`tool_call.result`、`artifact.created`；tokens=82。
 - 接真实端点方式（无需改代码）：
 
 ```bash

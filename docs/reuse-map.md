@@ -20,7 +20,7 @@
 | CLI | typer | MIT | 参数/帮助生成 | 无收益 |
 | SSE | sse-starlette | BSD-3-Clause | EventSourceResponse 现成 | 手写事件循环/心跳易丢事件 |
 | 前端框架 | Vue3 + Vite | MIT | 用户既有经验 | — |
-| 前端组件 | Naive UI + vueuse + @tanstack/vue-query | MIT | 组件/主题/请求缓存现成 | 手写组件与 CSS 体系拖慢 MVP |
+| 前端组件 | Naive UI + vue-router | MIT | 组件/主题/路由现成 | 手写组件与 CSS 体系拖慢 MVP |
 | 图表 | ECharts（按需） | Apache-2.0 | 成熟 | 无收益 |
 | 可观测 | OpenTelemetry SDK | Apache-2.0 | 标准 trace/metric | 自写导出格式无意义 |
 | Trace UI（P1） | Langfuse（自托管） | MIT | 现成 UI/检索 | 自写 UI 成本高 |
@@ -67,3 +67,4 @@
 | 2026-11-05 | 建立复用地图；锁定 openai/mcp/tenacity/structlog/typer/sse-starlette/Naive UI/promptfoo；ADR-7 改为采用 Naive UI；ADR-9 新增复用优先 | 用户设计原则：避免重复造轮子，设计不得弱于成熟开源 |
 | 2026-11-05 | M2.5：新增 `anthropic` 官方 SDK；新增厂商/模型注册表（自研，已评估 LiteLLM 不采用）；新增模型发现与缓存 | 用户要求完善 AI 厂商 API 与模型可选项 |
 | 2026-11-05 | M2.6：新增 `opencode-go` 厂商与 DSH 凭据桥（只读 `~/.dsh/.credentials.yaml`，可关闭）；真实模型联调通过 | 本机已有 DeepSeek/OpenCode Go 配置，避免重复配 Key |
+| 2026-11-05 | M4：Web UI 采用 Vue3 + Naive UI + vue-router；API 用 FastAPI + sse-starlette；未引入图表库/状态库 | 复用优先；页面需求简单，避免额外依赖 |

@@ -1,0 +1,350 @@
+<script setup lang="ts">
+import { computed, h, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import {
+  NAlert,
+  NButton,
+  NCard,
+  NDataTable,
+  NEmpty,
+  NList,
+  NListItem,
+  NResult,
+  NSpace,
+  NSpin,
+  NTabPane,
+  NTabs,
+  NTag,
+  NTimeline,
+  NTimelineItem,
+  useMessage,
+} from "naive-ui";
+import {
+  api,
+  openThreadStream,
+  type EventItem,
+  type Step,
+  type ThreadDetail,
+} from "../api";
+
+const route = useRoute();
+const router = useRouter();
+const message = useMessage();
+const threadId = computed(() => String(route.params.id));
+const detail = ref<ThreadDetail | null>(null);
+const events = ref<EventItem[]>([]);
+const loading = ref(true);
+const error = ref("");
+const busy = ref("");
+const tab = ref("timeline");
+
+let source: EventSource | null = null;
+let reloadTimer: number | undefined;
+
+const terminal = computed(() =>
+  ["COMPLETED", "FAILED", "CANCELLED"].includes(detail.value?.status ?? ""),
+);
+const canRun = computed(() => detail.value?.status === "PENDING");
+const canRecover = computed(() => detail.value?.status === "RUNNING");
+const canCancel = computed(() => !!detail.value && !terminal.value);
+
+const stepColumns = [
+  { title: "步骤", key: "step_no", width: 70 },
+  { title: "尝试", key: "attempt", width: 70 },
+  { title: "阶段", key: "phase", width: 90 },
+  {
+    title: "状态",
+    key: "status",
+    width: 120,
+    render: (row: Step) =>
+      h(
+        NTag,
+        { size: "small", type: row.status === "succeeded" ? "success" : row.status === "interrupted" ? "warning" : "error" },
+        { default: () => row.status },
+      ),
+  },
+  { title: "开始", key: "started_at", width: 190 },
+  { title: "结束", key: "ended_at", width: 190 },
+];
+
+onMounted(() => {
+  load();
+  watch(threadId, load);
+});
+
+onBeforeUnmount(() => {
+  source?.close();
+  if (reloadTimer) window.clearTimeout(reloadTimer);
+});
+
+async function load() {
+  loading.value = true;
+  error.value = "";
+  source?.close();
+  try {
+    const [thread, eventList] = await Promise.all([
+      api.thread(threadId.value),
+      api.events(threadId.value, 0, 1000),
+    ]);
+    detail.value = thread;
+    events.value = eventList;
+    connect(eventList.length ? eventList[eventList.length - 1].seq : 0);
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    loading.value = false;
+  }
+}
+
+function connect(afterSeq: number) {
+  source?.close();
+  source = openThreadStream(threadId.value, afterSeq, {
+    onEvent: (event) => {
+      events.value.push(event);
+      scheduleReload();
+    },
+    onDone: () => scheduleReload(120),
+    onError: () => {
+      /* EventSource reconnects; DB polling fills gaps on next load */
+    },
+  });
+}
+
+function scheduleReload(delay = 350) {
+  if (reloadTimer) window.clearTimeout(reloadTimer);
+  reloadTimer = window.setTimeout(async () => {
+    try {
+      detail.value = await api.thread(threadId.value);
+    } catch {
+      /* transient */
+    }
+  }, delay);
+}
+
+async function refreshAll() {
+  await load();
+}
+
+async function runThread() {
+  busy.value = "run";
+  try {
+    await api.runThread(threadId.value, { mode: "agent", max_steps: 12 });
+    message.success("已启动 Worker");
+    scheduleReload(250);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    busy.value = "";
+  }
+}
+
+async function recoverThread() {
+  busy.value = "recover";
+  try {
+    const result = await api.recover(threadId.value);
+    message.success(`已恢复 ${result.recovered.length} 个线程`);
+    scheduleReload(250);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    busy.value = "";
+  }
+}
+
+async function cancelThread() {
+  busy.value = "cancel";
+  try {
+    await api.cancel(threadId.value);
+    message.success("已取消");
+    scheduleReload(250);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    busy.value = "";
+  }
+}
+
+function statusType(status: string) {
+  if (status === "COMPLETED") return "success" as const;
+  if (status === "FAILED" || status === "CANCELLED") return "error" as const;
+  if (status === "RUNNING") return "info" as const;
+  if (status === "WAITING_APPROVAL" || status === "WAITING_INPUT") return "warning" as const;
+  return "default" as const;
+}
+
+function timelineType(type: string) {
+  if (type.includes("failed") || type.includes("error")) return "error" as const;
+  if (type.includes("interrupted") || type.includes("approval")) return "warning" as const;
+  if (type.includes("completed") || type.includes("succeeded") || type.includes("result"))
+    return "success" as const;
+  return "info" as const;
+}
+
+function pretty(value: unknown) {
+  try {
+    return JSON.stringify(value ?? {}, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+</script>
+
+<template>
+  <div class="page">
+    <div class="thread-head">
+      <div style="min-width: 0">
+        <NSpace align="center" style="margin-bottom: 6px">
+          <NButton quaternary size="small" @click="router.back()">← 返回</NButton>
+          <NTag v-if="detail" size="small" :type="statusType(detail.status)">
+            {{ detail.status }}
+          </NTag>
+          <NTag v-if="detail?.run?.state && detail.run.state !== 'idle'" size="small">
+            run: {{ detail.run.state }}
+          </NTag>
+        </NSpace>
+        <h1 class="page-title" style="word-break: break-all">
+          {{ detail?.title || "任务详情" }}
+        </h1>
+        <div v-if="detail" class="thread-meta">
+          <span>项目：{{ detail.project_name }}</span>
+          <span>尝试：{{ detail.attempt }}</span>
+          <span>Tokens：{{ detail.used_tokens }}</span>
+          <span>模型：{{ detail.run?.model || "—" }}</span>
+          <span>创建：{{ new Date(detail.created_at).toLocaleString() }}</span>
+        </div>
+      </div>
+      <NSpace>
+        <NButton size="small" @click="refreshAll">刷新</NButton>
+        <NButton v-if="canRun" type="primary" size="small" :loading="busy === 'run'" @click="runThread">
+          运行
+        </NButton>
+        <NButton v-if="canRecover" type="warning" size="small" :loading="busy === 'recover'" @click="recoverThread">
+          恢复
+        </NButton>
+        <NButton v-if="canCancel" type="error" size="small" :loading="busy === 'cancel'" @click="cancelThread">
+          取消
+        </NButton>
+      </NSpace>
+    </div>
+
+    <NResult
+      v-if="error"
+      status="404"
+      title="加载失败"
+      :description="error"
+    >
+      <template #footer>
+        <NButton @click="load">重试</NButton>
+      </template>
+    </NResult>
+
+    <NSpin v-else :show="loading">
+      <NAlert v-if="detail?.error" type="error" title="任务错误" style="margin-bottom: 14px">
+        {{ detail.error }}
+      </NAlert>
+      <NAlert v-if="detail?.run?.error" type="warning" title="运行错误" style="margin-bottom: 14px">
+        {{ detail.run.error }}
+      </NAlert>
+
+      <div v-if="detail" style="display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px">
+        <NCard size="small" title="执行时间线">
+          <div class="timeline-wrap">
+            <NTimeline v-if="events.length">
+              <NTimelineItem
+                v-for="event in events"
+                :key="event.seq"
+                :type="timelineType(event.type)"
+                :title="`#${event.seq}  ${event.type}`"
+                :time="new Date(event.created_at).toLocaleTimeString()"
+              >
+                <div class="payload" style="max-height: 160px; overflow: auto">
+                  {{ pretty(event.payload) }}
+                </div>
+              </NTimelineItem>
+            </NTimeline>
+            <NEmpty v-else description="暂无事件，点击“运行”开始" class="empty-pad" />
+          </div>
+        </NCard>
+
+        <NCard size="small" title="状态与产物">
+          <div style="display: flex; flex-direction: column; gap: 12px">
+            <div>
+              <div class="stat-label">目标</div>
+              <div style="font-size: 13px; word-break: break-word">
+                {{ String(detail.input?.goal ?? "—") }}
+              </div>
+            </div>
+            <div>
+              <div class="stat-label">步骤</div>
+              <NDataTable
+                :columns="stepColumns"
+                :data="detail.steps"
+                size="small"
+                :pagination="false"
+              />
+            </div>
+            <div>
+              <div class="stat-label">产物</div>
+              <NList v-if="detail.artifacts.length" size="small" bordered>
+                <NListItem v-for="artifact in detail.artifacts" :key="artifact.id">
+                  <div
+                    style="display: flex; justify-content: space-between; gap: 10px; align-items: center"
+                  >
+                    <span
+                      class="mono"
+                      style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                    >
+                      {{ artifact.name }}
+                      <span style="opacity: 0.55">({{ artifact.size_bytes ?? 0 }} B)</span>
+                    </span>
+                    <a
+                      :href="`/api/v1/artifacts/${artifact.id}`"
+                      target="_blank"
+                      style="font-size: 12px; white-space: nowrap; flex-shrink: 0"
+                    >
+                      下载
+                    </a>
+                  </div>
+                </NListItem>
+              </NList>
+              <NEmpty v-else description="暂无产物" />
+            </div>
+          </div>
+        </NCard>
+      </div>
+
+      <NTabs v-if="detail" v-model:value="tab" type="line" style="margin-top: 18px">
+        <NTabPane name="messages" tab="模型消息">
+          <NEmpty v-if="!detail.messages.length" description="暂无消息" />
+          <NCard
+            v-for="(msg, index) in detail.messages"
+            :key="index"
+            size="small"
+            style="margin-bottom: 10px"
+          >
+            <div style="display: flex; gap: 10px; align-items: center; margin-bottom: 6px">
+              <NTag size="small" :type="msg.role === 'tool' ? 'warning' : 'info'">
+                {{ msg.role }}
+              </NTag>
+              <span v-if="msg.tool_call_id" class="mono" style="opacity: 0.6">
+                {{ msg.tool_call_id }}
+              </span>
+            </div>
+            <pre v-if="msg.content" class="payload">{{ msg.content }}</pre>
+            <pre v-if="msg.tool_calls?.length" class="payload">{{ pretty(msg.tool_calls) }}</pre>
+          </NCard>
+        </NTabPane>
+        <NTabPane name="raw" tab="原始数据">
+          <pre class="payload" style="max-height: 560px; overflow: auto">{{
+            pretty({
+              id: detail.id,
+              status: detail.status,
+              run: detail.run,
+              steps: detail.steps,
+            })
+          }}</pre>
+        </NTabPane>
+      </NTabs>
+    </NSpin>
+  </div>
+</template>

@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +18,7 @@ def _fake_completion() -> Any:
     tool_call = SimpleNamespace(
         id="call_1",
         function=SimpleNamespace(
-            name="fs.write",
+            name="fs_write",
             arguments='{"path":"a.txt","content":"hi"}',
         ),
     )
@@ -49,11 +49,11 @@ def test_openai_client_parses_tool_calls_and_usage() -> None:
     )
     response = client.chat(
         [{"role": "user", "content": "write a file"}],
-        [{"type": "function", "function": {"name": "fs.write", "parameters": {}}}],
+        [{"type": "function", "function": {"name": "fs_write", "parameters": {}}}],
     )
     assert sdk.requests[0]["model"] == "mock-model"
     assert sdk.requests[0]["tool_choice"] == "auto"
-    assert response.message["tool_calls"][0]["function"]["name"] == "fs.write"
+    assert response.message["tool_calls"][0]["function"]["name"] == "fs_write"
     assert response.message["tool_calls"][0]["id"] == "call_1"
     assert response.usage.total_tokens == 7
     assert response.finish_reason == "tool_calls"
@@ -63,7 +63,7 @@ def test_openai_client_parses_tool_calls_and_usage() -> None:
 def test_scripted_llm_advances_by_assistant_history() -> None:
     llm = ScriptedLLM(default_demo_script())
     first = llm.chat([{"role": "user", "content": "go"}], [])
-    assert first.message["tool_calls"][0]["function"]["name"] == "fs.write"
+    assert first.message["tool_calls"][0]["function"]["name"] == "fs_write"
 
     history = [
         {"role": "user", "content": "go"},
@@ -96,7 +96,7 @@ class _FakeAnthropicMessages:
             content=[
                 SimpleNamespace(type="text", text="hello"),
                 SimpleNamespace(
-                    type="tool_use", id="toolu_1", name="fs.write", input={"path": "a"}
+                    type="tool_use", id="toolu_1", name="fs_write", input={"path": "a"}
                 ),
             ],
             usage=SimpleNamespace(input_tokens=5, output_tokens=6),
@@ -124,7 +124,7 @@ def test_anthropic_adapter_converts_messages_tools_and_response() -> None:
                     {
                         "id": "call_1",
                         "type": "function",
-                        "function": {"name": "fs.write", "arguments": '{"path":"x"}'},
+                        "function": {"name": "fs_write", "arguments": '{"path":"x"}'},
                     }
                 ],
             },
@@ -134,7 +134,7 @@ def test_anthropic_adapter_converts_messages_tools_and_response() -> None:
             {
                 "type": "function",
                 "function": {
-                    "name": "fs.write",
+                    "name": "fs_write",
                     "description": "write",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -150,7 +150,7 @@ def test_anthropic_adapter_converts_messages_tools_and_response() -> None:
     assert request["messages"][2]["content"][0]["type"] == "tool_result"
 
     assert response.message["content"] == "hello"
-    assert response.message["tool_calls"][0]["function"]["name"] == "fs.write"
+    assert response.message["tool_calls"][0]["function"]["name"] == "fs_write"
     assert response.message["tool_calls"][0]["function"]["arguments"] == '{"path": "a"}'
     assert response.usage.total_tokens == 11
     assert response.finish_reason == "tool_use"

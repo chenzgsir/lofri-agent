@@ -1,0 +1,589 @@
+"""Local web application: REST + SSE + static UI."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse
+from sse_starlette.sse import EventSourceResponse
+
+from lofri import __version__
+from lofri.config import Settings, get_settings
+from lofri.errors import ConflictError, LofriError, NotFoundError
+from lofri.events.models import Event
+from lofri.llm.client import LLMError, build_llm
+from lofri.llm.discovery import fetch_models, load_cached, save_cache
+from lofri.llm.registry import (
+    PROVIDERS,
+    get_provider,
+    provider_ids,
+    resolve_config,
+    save_preference,
+)
+from lofri.server.runs import RunManager
+from lofri.server.schemas import (
+    ArtifactOut,
+    CreateProjectRequest,
+    CreateThreadRequest,
+    EventOut,
+    HealthOut,
+    LlmInfoOut,
+    MessageOut,
+    ModelOut,
+    ProjectOut,
+    ProviderOut,
+    RunRequest,
+    RunStatusOut,
+    StepOut,
+    TestLlmResponse,
+    ThreadSummary,
+    UseLlmRequest,
+)
+from lofri.service.state_machine import TERMINAL, ThreadStatus
+from lofri.service.thread_service import ThreadService, service_for
+from lofri.store.migrate import current_version
+
+DEFAULT_WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
+
+
+def _llm_info(settings: Settings) -> LlmInfoOut:
+    try:
+        resolved = resolve_config(settings, require_key=False)
+    except LofriError as exc:
+        return LlmInfoOut(configured=False, error=str(exc))
+    return LlmInfoOut(
+        configured=True,
+        provider=resolved.provider,
+        label=resolved.label,
+        protocol=resolved.protocol,
+        model=resolved.model,
+        base_url=resolved.base_url,
+        masked_key=resolved.masked_key,
+        key_source=resolved.key_source,
+        source=resolved.source,
+    )
+
+
+def _event_out(event: Event) -> EventOut:
+    return EventOut(
+        id=event.id,
+        seq=event.seq,
+        type=event.type,
+        actor=event.actor,
+        step_id=event.step_id,
+        payload=event.payload,
+        created_at=event.created_at,
+    )
+
+
+def _step_out(row: Any) -> StepOut:
+    output = None
+    raw = row["output_json"]
+    if raw:
+        try:
+            output = json.loads(raw)
+        except json.JSONDecodeError:
+            output = raw
+    return StepOut(
+        step_no=int(row["step_no"]),
+        attempt=int(row["attempt"]),
+        phase=str(row["phase"]),
+        status=str(row["status"]),
+        started_at=str(row["started_at"]),
+        ended_at=row["ended_at"],
+        output=output,
+    )
+
+
+def _project_names(service: ThreadService) -> dict[str, str]:
+    return {str(project["id"]): str(project["name"]) for project in service.list_projects()}
+
+
+def _thread_summary(row: Any, project_names: dict[str, str]) -> ThreadSummary:
+    return ThreadSummary(
+        id=str(row["id"]),
+        project_id=str(row["project_id"]),
+        project_name=project_names.get(str(row["project_id"])),
+        title=str(row["title"]),
+        status=str(row["status"]),
+        attempt=int(row["attempt"]),
+        priority=int(row["priority"]),
+        used_tokens=int(row["used_tokens"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+        summary=str(row["summary"]),
+    )
+
+
+def create_app(
+    *,
+    settings: Settings | None = None,
+    service: ThreadService | None = None,
+    llm_factory: Any = None,
+    web_dist: Path | None = None,
+) -> FastAPI:
+    resolved_settings = settings or get_settings()
+    resolved_settings.ensure_dirs()
+    thread_service = service or service_for(resolved_settings)
+    run_manager = RunManager(
+        thread_service,
+        resolved_settings,
+        llm_factory=llm_factory or build_llm,
+    )
+    dist = Path(os.environ.get("LOFRI_WEB_DIST", str(web_dist or DEFAULT_WEB_DIST)))
+
+    app = FastAPI(
+        title="Lofri",
+        version=__version__,
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+    )
+    app.state.settings = resolved_settings
+    app.state.service = thread_service
+    app.state.run_manager = run_manager
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    api = APIRouter(prefix="/api/v1")
+
+    @api.get("/health", response_model=HealthOut)
+    def health() -> HealthOut:
+        return HealthOut(
+            status="ok",
+            version=__version__,
+            db=str(resolved_settings.db_path),
+            schema_version=current_version(thread_service.db.conn),
+            ui_available=(dist / "index.html").exists(),
+            llm=_llm_info(resolved_settings),
+        )
+
+    # ------------------------------------------------------------------ projects
+    @api.get("/projects", response_model=list[ProjectOut])
+    def list_projects() -> list[ProjectOut]:
+        names = _project_names(thread_service)
+        counts: dict[str, int] = {}
+        for row in thread_service.list_threads(limit=5000):
+            key = str(row["project_id"])
+            counts[key] = counts.get(key, 0) + 1
+        projects = []
+        for project in thread_service.list_projects():
+            pid = str(project["id"])
+            projects.append(
+                ProjectOut(
+                    id=pid,
+                    name=str(project["name"]),
+                    workspace_dir=str(project["workspace_dir"]),
+                    max_parallel=int(project["max_parallel"]),
+                    created_at=str(project["created_at"]),
+                    thread_count=counts.get(pid, 0),
+                )
+            )
+        del names
+        return projects
+
+    @api.post("/projects", response_model=ProjectOut, status_code=201)
+    def create_project(payload: CreateProjectRequest) -> ProjectOut:
+        try:
+            thread_service.create_project(payload.name, payload.path)
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"invalid workspace: {exc}") from exc
+        project = thread_service.get_project_by_name(payload.name)
+        if project is None:  # pragma: no cover - defensive
+            raise HTTPException(status_code=500, detail="project vanished")
+        return ProjectOut(
+            id=str(project["id"]),
+            name=str(project["name"]),
+            workspace_dir=str(project["workspace_dir"]),
+            max_parallel=int(project["max_parallel"]),
+            created_at=str(project["created_at"]),
+            thread_count=0,
+        )
+
+    @api.get("/artifacts/{artifact_id}")
+    def download_artifact(artifact_id: str) -> FileResponse:
+        artifact = thread_service.get_artifact(artifact_id)
+        if artifact is None:
+            raise HTTPException(status_code=404, detail="artifact not found")
+        thread = thread_service.get_thread(str(artifact["thread_id"]))
+        if thread is None or not artifact["rel_path"]:
+            raise HTTPException(status_code=404, detail="artifact file missing")
+        workspace = Path(str(thread["workspace_dir"])).resolve()
+        target = (workspace / str(artifact["rel_path"])).resolve()
+        if workspace not in target.parents or not target.is_file():
+            raise HTTPException(status_code=404, detail="artifact file missing")
+        return FileResponse(target, filename=str(artifact["name"]))
+
+    # ------------------------------------------------------------------- threads
+    @api.post("/threads", response_model=ThreadSummary, status_code=201)
+    def create_thread(payload: CreateThreadRequest) -> ThreadSummary:
+        try:
+            thread_id = thread_service.create_thread(
+                project_name=payload.project,
+                title=payload.title,
+                goal=payload.goal or payload.title,
+                priority=payload.priority,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        thread = thread_service.get_thread(thread_id)
+        if thread is None:  # pragma: no cover - defensive
+            raise HTTPException(status_code=500, detail="thread vanished")
+        return _thread_summary(thread, {str(thread["project_id"]): str(thread["project_name"])})
+
+    @api.get("/threads", response_model=list[ThreadSummary])
+    def list_threads(
+        status: str | None = Query(default=None),
+        project: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> list[ThreadSummary]:
+        project_id = None
+        if project:
+            project_row = thread_service.get_project_by_name(project)
+            if project_row is None:
+                raise HTTPException(status_code=404, detail=f"project not found: {project}")
+            project_id = str(project_row["id"])
+        rows = thread_service.list_threads(status=status, project_id=project_id, limit=limit)
+        names = _project_names(thread_service)
+        return [_thread_summary(row, names) for row in rows]
+
+    @api.get("/threads/{thread_id}")
+    def get_thread(thread_id: str) -> dict[str, Any]:
+        thread = thread_service.get_thread(thread_id)
+        if thread is None:
+            raise HTTPException(status_code=404, detail="thread not found")
+        steps = [_step_out(row) for row in thread_service.list_steps(thread_id)]
+        artifacts = [
+            ArtifactOut(
+                id=str(row["id"]),
+                name=str(row["name"]),
+                rel_path=row["rel_path"],
+                size_bytes=row["size_bytes"],
+                created_at=str(row["created_at"]),
+            )
+            for row in thread_service.list_artifacts(thread_id)
+        ]
+        messages = [
+            MessageOut(
+                role=str(message["role"]),
+                content=message.get("content"),
+                tool_calls=message.get("tool_calls"),
+                tool_call_id=message.get("tool_call_id"),
+            )
+            for message in thread_service.list_messages(thread_id)
+        ]
+        record = run_manager.get(thread_id)
+        return {
+            "id": str(thread["id"]),
+            "project_name": str(thread["project_name"]),
+            "title": str(thread["title"]),
+            "status": str(thread["status"]),
+            "attempt": int(thread["attempt"]),
+            "priority": int(thread["priority"]),
+            "used_tokens": int(thread["used_tokens"]),
+            "used_usd": float(thread["used_usd"]),
+            "summary": str(thread["summary"]),
+            "error": thread["error"],
+            "created_at": str(thread["created_at"]),
+            "started_at": thread["started_at"],
+            "ended_at": thread["ended_at"],
+            "input": json.loads(thread["input_json"]) if thread["input_json"] else {},
+            "steps": [step.model_dump() for step in steps],
+            "artifacts": [artifact.model_dump() for artifact in artifacts],
+            "messages": [message.model_dump() for message in messages],
+            "run": {
+                "state": record.state if record else "idle",
+                "error": record.error if record else None,
+                "provider": record.provider if record else None,
+                "model": record.model if record else None,
+            },
+        }
+
+    @api.get("/threads/{thread_id}/events", response_model=list[EventOut])
+    def list_events(
+        thread_id: str,
+        after_seq: int = Query(default=0, ge=0),
+        limit: int = Query(default=200, ge=1, le=2000),
+    ) -> list[EventOut]:
+        if thread_service.get_thread(thread_id) is None:
+            raise HTTPException(status_code=404, detail="thread not found")
+        return [
+            _event_out(event)
+            for event in thread_service.list_events(thread_id, after_seq=after_seq, limit=limit)
+        ]
+
+    @api.get("/threads/{thread_id}/messages", response_model=list[MessageOut])
+    def list_messages(thread_id: str) -> list[MessageOut]:
+        if thread_service.get_thread(thread_id) is None:
+            raise HTTPException(status_code=404, detail="thread not found")
+        return [
+            MessageOut(
+                role=str(message["role"]),
+                content=message.get("content"),
+                tool_calls=message.get("tool_calls"),
+                tool_call_id=message.get("tool_call_id"),
+            )
+            for message in thread_service.list_messages(thread_id)
+        ]
+
+    @api.get("/threads/{thread_id}/stream")
+    async def stream_events(
+        thread_id: str,
+        request: Request,
+        after_seq: int = Query(default=0, ge=0),
+    ) -> EventSourceResponse:
+        if await asyncio.to_thread(thread_service.get_thread, thread_id) is None:
+            raise HTTPException(status_code=404, detail="thread not found")
+
+        async def generator() -> Any:
+            last = after_seq
+            while True:
+                if await request.is_disconnected():
+                    return
+                events = await asyncio.to_thread(
+                    thread_service.list_events, thread_id, after_seq=last, limit=200
+                )
+                for event in events:
+                    last = event.seq
+                    yield {
+                        "id": str(event.seq),
+                        "data": json.dumps(_event_out(event).model_dump(), ensure_ascii=False),
+                    }
+                thread = await asyncio.to_thread(thread_service.get_thread, thread_id)
+                if thread is None:
+                    return
+                if ThreadStatus(thread["status"]) in TERMINAL and not events:
+                    yield {
+                        "event": "done",
+                        "data": json.dumps({"status": str(thread["status"])}, ensure_ascii=False),
+                    }
+                    return
+                await asyncio.sleep(0.4)
+
+        return EventSourceResponse(generator())
+
+    @api.post("/threads/{thread_id}/run", response_model=RunStatusOut, status_code=202)
+    def run_thread(thread_id: str, payload: RunRequest) -> RunStatusOut:
+        try:
+            record = run_manager.start(thread_id, payload)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except LofriError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return RunStatusOut(
+            thread_id=record.thread_id,
+            state=record.state,
+            started_at=record.started_at,
+            finished_at=record.finished_at,
+            error=record.error,
+            provider=record.provider,
+            model=record.model,
+        )
+
+    @api.get("/threads/{thread_id}/run", response_model=RunStatusOut)
+    def run_status(thread_id: str) -> RunStatusOut:
+        record = run_manager.get(thread_id)
+        if record is None:
+            return RunStatusOut(thread_id=thread_id, state="idle")
+        return RunStatusOut(
+            thread_id=record.thread_id,
+            state=record.state,
+            started_at=record.started_at,
+            finished_at=record.finished_at,
+            error=record.error,
+            provider=record.provider,
+            model=record.model,
+        )
+
+    @api.post("/threads/{thread_id}/recover")
+    def recover_thread(
+        thread_id: str, force: bool = Query(default=True)
+    ) -> dict[str, Any]:
+        if thread_service.get_thread(thread_id) is None:
+            raise HTTPException(status_code=404, detail="thread not found")
+        recovered = thread_service.recover(force=force)
+        return {"recovered": recovered}
+
+    @api.post("/threads/{thread_id}/cancel")
+    def cancel_thread(thread_id: str) -> dict[str, Any]:
+        record = run_manager.get(thread_id)
+        if record is not None and record.state == "running":
+            raise HTTPException(status_code=409, detail="thread is running; wait or recover")
+        try:
+            status = thread_service.transition(thread_id, "cancel", actor="user")
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except LofriError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": status}
+
+    # ----------------------------------------------------------------------- llm
+    @api.get("/llm", response_model=LlmInfoOut)
+    def llm_info() -> LlmInfoOut:
+        return _llm_info(resolved_settings)
+
+    @api.get("/llm/providers", response_model=list[ProviderOut])
+    def llm_providers() -> list[ProviderOut]:
+        result = [
+            ProviderOut(
+                id=spec.id,
+                label=spec.label,
+                protocol=spec.protocol,
+                base_url=spec.base_url,
+                default_model=spec.default_model,
+                api_key_envs=list(spec.api_key_envs),
+                requires_api_key=spec.requires_api_key,
+                model_count=len(spec.models),
+            )
+            for spec in (PROVIDERS[provider_id] for provider_id in provider_ids())
+        ]
+        result.append(
+            ProviderOut(
+                id="custom",
+                label="Custom OpenAI-compatible",
+                protocol="openai",
+                base_url=None,
+                default_model="custom-model",
+                api_key_envs=["LOFRI_LLM_API_KEY"],
+                requires_api_key=False,
+                model_count=0,
+            )
+        )
+        result.append(
+            ProviderOut(
+                id="scripted",
+                label="Scripted (offline demo)",
+                protocol="scripted",
+                base_url=None,
+                default_model="scripted-demo",
+                api_key_envs=[],
+                requires_api_key=False,
+                model_count=0,
+            )
+        )
+        return result
+
+    @api.get("/llm/models", response_model=list[ModelOut])
+    def llm_models(
+        provider: str = Query(...),
+        refresh: bool = Query(default=False),
+    ) -> list[ModelOut]:
+        try:
+            spec = get_provider(provider)
+        except LofriError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        ids = [model.id for model in spec.models]
+        source_ids = ids
+        if refresh:
+            candidate = resolved_settings.model_copy(update={"llm_provider": provider})
+            try:
+                resolved = resolve_config(candidate)
+                source_ids = fetch_models(resolved)
+                save_cache(resolved_settings.home, spec.id, source_ids)
+            except LofriError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            cached = load_cached(resolved_settings.home, spec.id)
+            if cached:
+                source_ids = cached
+        known = {model.id: model for model in spec.models}
+        return [
+            ModelOut(
+                id=model_id,
+                context_window=known[model_id].context_window if model_id in known else None,
+                max_output=known[model_id].max_output if model_id in known else None,
+                tools=known[model_id].tools if model_id in known else True,
+                vision=known[model_id].vision if model_id in known else False,
+                known=model_id in known,
+            )
+            for model_id in source_ids
+        ]
+
+    @api.post("/llm/use", response_model=LlmInfoOut)
+    def llm_use(payload: UseLlmRequest) -> LlmInfoOut:
+        candidate = resolved_settings.model_copy(
+            update={"llm_provider": payload.provider, "llm_model": payload.model}
+        )
+        try:
+            resolved = resolve_config(candidate)
+        except LofriError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        save_preference(
+            resolved_settings.home,
+            provider=resolved.provider,
+            model=payload.model or resolved.model,
+        )
+        return _llm_info(resolved_settings)
+
+    @api.post("/llm/test", response_model=TestLlmResponse)
+    def llm_test() -> TestLlmResponse:
+        try:
+            client = build_llm(resolved_settings)
+        except LofriError as exc:
+            return TestLlmResponse(ok=False, error=str(exc))
+        if client.name == "scripted":
+            return TestLlmResponse(
+                ok=True,
+                provider="scripted",
+                model=client.model,
+                reply="ok (scripted provider: offline)",
+            )
+        try:
+            response = client.chat(
+                [{"role": "user", "content": "Reply with the single word: ok"}], []
+            )
+        except LLMError as exc:
+            return TestLlmResponse(ok=False, error=str(exc))
+        return TestLlmResponse(
+            ok=True,
+            provider=client.name,
+            model=client.model,
+            reply=response.message.get("content"),
+            latency_ms=response.latency_ms,
+            prompt_tokens=response.usage.prompt_tokens,
+            completion_tokens=response.usage.completion_tokens,
+        )
+
+    app.include_router(api)
+
+    index = dist / "index.html"
+    if index.exists():
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def spa(full_path: str) -> Any:
+            if full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="not found")
+            candidate = (dist / full_path).resolve()
+            if candidate != dist and dist not in candidate.parents:
+                raise HTTPException(status_code=404, detail="not found")
+            if candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(index)
+
+    else:
+
+        @app.get("/", include_in_schema=False)
+        async def missing_ui() -> Any:
+            return HTMLResponse(
+                "<h1>Lofri API is running</h1>"
+                "<p>UI is not built yet. Run "
+                "<code>cd web &amp;&amp; pnpm install &amp;&amp; pnpm build</code> "
+                "then restart <code>lofri web</code>.</p>"
+                "<p>API docs: <a href='/api/docs'>/api/docs</a></p>"
+            )
+
+    return app

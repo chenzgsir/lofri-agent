@@ -1,4 +1,4 @@
-"""LLM adapters: OpenAI-compatible, Anthropic Messages, Azure OpenAI, Scripted.
+﻿"""LLM adapters: OpenAI-compatible, Anthropic Messages, Azure OpenAI, Scripted.
 
 Protocol normalization is deliberately thin and explicit: the worker only sees
 OpenAI-style messages/tool calls; adapters translate to each vendor's wire
@@ -355,7 +355,7 @@ def default_demo_script() -> list[LLMResponse]:
                         "id": "call_write_demo",
                         "type": "function",
                         "function": {
-                            "name": "fs.write",
+                            "name": "fs_write",
                             "arguments": '{"path": "hello.txt", '
                             '"content": "written by lofri agent\\n"}',
                         },

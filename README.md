@@ -2,7 +2,7 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6**。已可运行：SQLite 事件日志、线程状态机、租约与恢复、CLI、真实子进程 Worker（JSONL RPC + 心跳）、LLM Agent 循环（多厂商 + 工具调用 + 断点续跑）、**真实 OpenCode Go / DeepSeek 模型联调通过**。
+> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M4**。已可运行：SQLite 事件日志、线程状态机、租约与恢复、CLI、真实子进程 Worker（JSONL RPC + 心跳）、LLM Agent 循环、多厂商模型、**Web UI（仪表盘/任务/详情时间线/项目/模型）**。
 > 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ LLM 厂商：[docs/llm-providers.md](./docs/llm-providers.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
@@ -23,6 +23,22 @@ uv run lofri show <thread-id>
 ```
 
 `demo` 会创建一个临时工作区，用 scripted LLM 演示"Agent 调工具写文件 + 子进程被杀 + 恢复续跑"。
+
+## Web UI
+
+```bash
+# 启动本地服务（API + UI）
+uv run lofri web            # http://127.0.0.1:8420  /  API 文档 /api/docs
+
+# 前端开发模式（可选）
+cd web && pnpm install && pnpm dev   # http://127.0.0.1:5173（代理 /api 到 8420）
+cd web && pnpm build                 # 构建到 web/dist，后端自动托管
+```
+
+页面：仪表盘（运行/排队/完成/失败/Token + 最近任务 + 系统与模型）、任务列表（筛选/新建/运行）、任务详情（实时时间线 SSE、步骤、模型消息、产物下载）、项目、模型（厂商/模型选择、连接测试）。
+
+![仪表盘](docs/screenshots/dashboard.png)
+![任务详情](docs/screenshots/thread-detail.png)
 
 ## 支持的 LLM 厂商
 
@@ -62,6 +78,7 @@ export LOFRI_LLM_MODEL=my-model
 | `lofri project ls` | 项目列表 |
 | `lofri submit <title> --project <name> [--input <text>]` | 提交任务（Thread） |
 | `lofri run <thread-id> [--max-steps N] [--crash-after N]` | LLM Agent 循环；`--crash-after` 让 Worker 真实硬退出；`--fake` 回退 3 步假 Worker |
+| `lofri web [--host] [--port] [--open]` | 启动 Web API + UI（默认 127.0.0.1:8420） |
 | `lofri llm providers` | 厂商列表（协议、默认模型、Key 环境变量、base_url） |
 | `lofri llm models [--provider] [--refresh] [--tools-only]` | 模型目录（内置 + 实时拉取 + 本地缓存） |
 | `lofri llm use <provider> [--model] [--base-url]` | 持久化选择到 `<LOFRI_HOME>/llm.json` |
@@ -93,14 +110,16 @@ lofri/
   config.py             # pydantic-settings（LOFRI_*）
   ids.py timeutil.py    # 可排序 ID、UTC 毫秒时间
   rpc/                  # JSONL RPC 帧（父 ↔ 子）
-  llm/                  # OpenAI 兼容客户端 + Scripted 离线回放
-  tools/                # 工具 schema 与父进程执行（fs.read/write/list/finish）
+  llm/                  # 厂商注册表 + OpenAI/Anthropic 适配 + 模型发现 + DSH 凭据桥
+  tools/                # 工具 schema 与父进程执行（fs_read/fs_write/fs_list/finish）
   store/                # SQLite：连接、迁移、Repository
   events/               # 事件模型与类型
   service/              # 状态机、线程服务
   scheduler/            # 租约、恢复
   runner/               # supervisor（父）+ worker_main（子）+ fake（进程内测试）
-tests/                  # 单元 + 恢复 + supervisor + CLI 测试
+  server/               # FastAPI REST + SSE + 静态 UI 托管
+tests/                  # 单元 + 恢复 + supervisor + LLM + API + CLI 测试
+web/                    # Vue3 + Naive UI 前端（pnpm dev / build）
 ```
 
 ## 许可证

@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from lofri.config import Settings
+from lofri.llm.client import ScriptedLLM, default_demo_script
+from lofri.server.app import create_app
+from lofri.service.thread_service import ThreadService
+from lofri.store import Database, apply_migrations
+
+
+@pytest.fixture()
+def api(tmp_path: Path) -> tuple[TestClient, Settings, ThreadService]:
+    settings = Settings(
+        home=tmp_path / "home",
+        db_name="api.db",
+        llm_provider="scripted",
+        _env_file=None,
+    )  # type: ignore[call-arg]
+    settings.ensure_dirs()
+    db = Database(settings.db_path)
+    apply_migrations(db)
+    service = ThreadService(db)
+    app = create_app(
+        settings=settings,
+        service=service,
+        llm_factory=lambda _settings: ScriptedLLM(default_demo_script()),
+    )
+    with TestClient(app) as client:
+        yield client, settings, service
+    db.close()
+
+
+def _create_project(client: TestClient, tmp_path: Path) -> None:
+    response = client.post(
+        "/api/v1/projects",
+        json={"name": "demo", "path": str(tmp_path / "workspace")},
+    )
+    assert response.status_code == 201, response.text
+
+
+def _create_thread(client: TestClient) -> str:
+    response = client.post(
+        "/api/v1/threads",
+        json={"project": "demo", "title": "web task", "goal": "write hello.txt then finish"},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def test_health_and_static(api: tuple[TestClient, Settings, ThreadService]) -> None:
+    client, _settings, _service = api
+    health = client.get("/api/v1/health")
+    assert health.status_code == 200
+    body = health.json()
+    assert body["status"] == "ok"
+    assert body["schema_version"] >= 1
+    assert body["llm"]["provider"] == "scripted"
+
+
+def test_projects_threads_and_llm(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    client, _settings, _service = api
+    _create_project(client, tmp_path)
+    projects = client.get("/api/v1/projects").json()
+    assert projects[0]["name"] == "demo"
+
+    thread_id = _create_thread(client)
+    threads = client.get("/api/v1/threads").json()
+    assert [item["id"] for item in threads] == [thread_id]
+
+    detail = client.get(f"/api/v1/threads/{thread_id}").json()
+    assert detail["status"] == "PENDING"
+    assert [message["role"] for message in detail["messages"]] == ["user"]
+
+    llm = client.get("/api/v1/llm").json()
+    assert llm["provider"] == "scripted"
+    assert llm["configured"] is True
+
+    providers = client.get("/api/v1/llm/providers").json()
+    assert any(item["id"] == "deepseek" for item in providers)
+    models = client.get("/api/v1/llm/models", params={"provider": "deepseek"}).json()
+    assert any(item["id"] == "deepseek-chat" for item in models)
+
+
+def test_run_thread_and_observe_result(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    client, _settings, _service = api
+    _create_project(client, tmp_path)
+    thread_id = _create_thread(client)
+
+    started = client.post(
+        f"/api/v1/threads/{thread_id}/run",
+        json={"mode": "agent", "max_steps": 8},
+    )
+    assert started.status_code == 202, started.text
+
+    deadline = time.monotonic() + 20
+    detail: dict = {}
+    while time.monotonic() < deadline:
+        detail = client.get(f"/api/v1/threads/{thread_id}").json()
+        if detail["status"] in {"COMPLETED", "FAILED"}:
+            break
+        time.sleep(0.1)
+    assert detail["status"] == "COMPLETED", detail
+    assert detail["artifacts"][0]["name"] == "hello.txt"
+    assert detail["run"]["state"] == "completed"
+    assert {step["phase"] for step in detail["steps"]} >= {"llm", "tool"}
+
+    events = client.get(f"/api/v1/threads/{thread_id}/events").json()
+    assert any(event["type"] == "llm.usage" for event in events)
+
+    artifact_text = (tmp_path / "workspace" / "hello.txt").read_text(encoding="utf-8")
+    assert "lofri agent" in artifact_text
+
+
+def test_sse_stream_replays_and_done(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    client, _settings, _service = api
+    _create_project(client, tmp_path)
+    thread_id = _create_thread(client)
+    client.post(f"/api/v1/threads/{thread_id}/run", json={"mode": "agent", "max_steps": 8})
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if client.get(f"/api/v1/threads/{thread_id}").json()["status"] == "COMPLETED":
+            break
+        time.sleep(0.1)
+
+    received: list[str] = []
+    with client.stream(
+        "GET", f"/api/v1/threads/{thread_id}/stream", params={"after_seq": 0}
+    ) as response:
+        assert response.status_code == 200
+        for line in response.iter_lines():
+            if line:
+                received.append(line)
+            if "event: done" in received:
+                break
+            if len(received) > 200:
+                break
+    assert any("thread.completed" in line for line in received)
+    assert "event: done" in received
+
+
+def test_errors(api: tuple[TestClient, Settings, ThreadService], tmp_path: Path) -> None:
+    client, _settings, _service = api
+    assert client.get("/api/v1/threads/th_missing").status_code == 404
+    assert client.post("/api/v1/threads/th_missing/run", json={}).status_code == 404
+    _create_project(client, tmp_path)
+    duplicate = client.post(
+        "/api/v1/projects", json={"name": "demo", "path": str(tmp_path / "other")}
+    )
+    assert duplicate.status_code == 409

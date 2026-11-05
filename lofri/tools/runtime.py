@@ -13,6 +13,14 @@ MAX_READ_BYTES = 64 * 1024
 MAX_WRITE_BYTES = 256 * 1024
 MAX_LIST_ENTRIES = 200
 
+# Tool names must match provider patterns such as ^[a-zA-Z0-9_-]+$ (dots are
+# rejected by some gateways). Keep old dotted names as read aliases.
+_TOOL_ALIASES = {
+    "fs.read": "fs_read",
+    "fs.write": "fs_write",
+    "fs.list": "fs_list",
+}
+
 
 class ToolError(LofriError):
     pass
@@ -22,7 +30,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "fs.read",
+            "name": "fs_read",
             "description": "Read a UTF-8 text file inside the project workspace.",
             "parameters": {
                 "type": "object",
@@ -34,7 +42,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "fs.write",
+            "name": "fs_write",
             "description": "Create or overwrite a UTF-8 text file inside the project workspace.",
             "parameters": {
                 "type": "object",
@@ -49,7 +57,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "fs.list",
+            "name": "fs_list",
             "description": "List files in a workspace directory (recursive, capped).",
             "parameters": {
                 "type": "object",
@@ -101,8 +109,9 @@ def execute_tool(
     args: dict[str, Any],
 ) -> dict[str, Any]:
     workspace = _workspace(service, thread_id)
+    name = _TOOL_ALIASES.get(name, name)
 
-    if name == "fs.read":
+    if name == "fs_read":
         path = str(args.get("path", ""))
         target = _resolve(workspace, path)
         if not target.is_file():
@@ -117,7 +126,7 @@ def execute_tool(
             "truncated": truncated,
         }
 
-    if name == "fs.write":
+    if name == "fs_write":
         path = str(args.get("path", ""))
         content = str(args.get("content", ""))
         encoded = content.encode("utf-8")
@@ -130,7 +139,7 @@ def execute_tool(
         artifact_id = service.write_artifact(thread_id, step_id, relative, content)
         return {"ok": True, "path": relative, "bytes": len(encoded), "artifact_id": artifact_id}
 
-    if name == "fs.list":
+    if name == "fs_list":
         path = str(args.get("path", "."))
         target = _resolve(workspace, path)
         if not target.is_dir():

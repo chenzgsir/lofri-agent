@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import pytest
 
@@ -56,7 +56,7 @@ def test_agent_loop_writes_artifact_and_completes(
         "assistant",
         "tool",
     ]
-    assert messages[1]["tool_calls"][0]["function"]["name"] == "fs.write"
+    assert messages[1]["tool_calls"][0]["function"]["name"] == "fs_write"
     assert messages[3]["tool_calls"][0]["function"]["name"] == "finish"
     assert messages[2]["tool_call_id"] == "call_write_demo"
 
@@ -102,7 +102,7 @@ def test_agent_crash_after_tool_call_executes_pending_call_on_resume(
     # The assistant tool-call message is persisted; no tool result yet.
     messages = service.list_messages(thread_id)
     assert [message["role"] for message in messages] == ["user", "assistant"]
-    assert messages[1]["tool_calls"][0]["function"]["name"] == "fs.write"
+    assert messages[1]["tool_calls"][0]["function"]["name"] == "fs_write"
 
     assert service.recover(force=True) == [thread_id]
     assert _supervisor(service, thread_id).run() == "COMPLETED"
@@ -117,7 +117,7 @@ def test_tool_runtime_rejects_path_escape(service: ThreadService, settings: Sett
     thread_id = _new_thread(service, settings)
     with pytest.raises(ToolError):
         execute_tool(
-            service, thread_id, None, "fs.write", {"path": "../escape.txt", "content": "x"}
+            service, thread_id, None, "fs_write", {"path": "../escape.txt", "content": "x"}
         )
     with pytest.raises(ToolError):
-        execute_tool(service, thread_id, None, "fs.read", {"path": "../escape.txt"})
+        execute_tool(service, thread_id, None, "fs_read", {"path": "../escape.txt"})

@@ -116,6 +116,9 @@ class ThreadService:
     def list_artifacts(self, thread_id: str) -> list[sqlite3.Row]:
         return repo_artifacts.list_artifacts(self.db.conn, thread_id)
 
+    def get_artifact(self, artifact_id: str) -> sqlite3.Row | None:
+        return repo_artifacts.get_artifact(self.db.conn, artifact_id)
+
     # ---------------------------------------------------------------- lifecycle
     def claim(self, thread_id: str, owner: str, *, ttl_s: float = 30) -> bool:
         """PENDING -> RUNNING with a lease. Returns False if another live owner holds it."""

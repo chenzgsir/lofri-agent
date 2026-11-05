@@ -1,0 +1,239 @@
+export interface LlmInfo {
+  configured: boolean;
+  provider?: string | null;
+  label?: string | null;
+  protocol?: string | null;
+  model?: string | null;
+  base_url?: string | null;
+  masked_key?: string | null;
+  key_source?: string | null;
+  source?: string | null;
+  error?: string | null;
+}
+
+export interface Health {
+  status: string;
+  version: string;
+  db: string;
+  schema_version: number;
+  ui_available: boolean;
+  llm: LlmInfo;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  workspace_dir: string;
+  max_parallel: number;
+  created_at: string;
+  thread_count: number;
+}
+
+export interface ThreadSummary {
+  id: string;
+  project_id: string;
+  project_name?: string | null;
+  title: string;
+  status: string;
+  attempt: number;
+  priority: number;
+  used_tokens: number;
+  created_at: string;
+  updated_at: string;
+  summary: string;
+}
+
+export interface Step {
+  step_no: number;
+  attempt: number;
+  phase: string;
+  status: string;
+  started_at: string;
+  ended_at?: string | null;
+  output?: unknown;
+}
+
+export interface Artifact {
+  id: string;
+  name: string;
+  rel_path?: string | null;
+  size_bytes?: number | null;
+  created_at: string;
+}
+
+export interface Message {
+  role: string;
+  content?: string | null;
+  tool_calls?: unknown[] | null;
+  tool_call_id?: string | null;
+}
+
+export interface EventItem {
+  id: string;
+  seq: number;
+  type: string;
+  actor: string;
+  step_id?: string | null;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface RunInfo {
+  state: string;
+  error?: string | null;
+  provider?: string | null;
+  model?: string | null;
+}
+
+export interface ThreadDetail {
+  id: string;
+  project_name: string;
+  title: string;
+  status: string;
+  attempt: number;
+  priority: number;
+  used_tokens: number;
+  used_usd: number;
+  summary: string;
+  error?: string | null;
+  created_at: string;
+  started_at?: string | null;
+  ended_at?: string | null;
+  input: Record<string, unknown>;
+  steps: Step[];
+  artifacts: Artifact[];
+  messages: Message[];
+  run: RunInfo;
+}
+
+export interface Provider {
+  id: string;
+  label: string;
+  protocol: string;
+  base_url?: string | null;
+  default_model: string;
+  api_key_envs: string[];
+  requires_api_key: boolean;
+  model_count: number;
+}
+
+export interface ModelInfo {
+  id: string;
+  context_window?: number | null;
+  max_output?: number | null;
+  tools: boolean;
+  vision: boolean;
+  known: boolean;
+}
+
+export interface RunResult {
+  thread_id: string;
+  state: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  error?: string | null;
+  provider?: string | null;
+  model?: string | null;
+}
+
+export interface TestLlmResult {
+  ok: boolean;
+  provider?: string | null;
+  model?: string | null;
+  reply?: string | null;
+  latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  error?: string | null;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`/api/v1${path}`, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try {
+      const body = await response.json();
+      detail = body.detail ?? JSON.stringify(body);
+    } catch {
+      /* keep status text */
+    }
+    throw new Error(detail);
+  }
+  return (await response.json()) as T;
+}
+
+export const api = {
+  health: () => request<Health>("/health"),
+  projects: () => request<Project[]>("/projects"),
+  createProject: (name: string, path: string) =>
+    request<Project>("/projects", { method: "POST", body: JSON.stringify({ name, path }) }),
+  threads: (params: { status?: string; project?: string; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.status) query.set("status", params.status);
+    if (params.project) query.set("project", params.project);
+    query.set("limit", String(params.limit ?? 100));
+    return request<ThreadSummary[]>(`/threads?${query.toString()}`);
+  },
+  createThread: (project: string, title: string, goal: string) =>
+    request<ThreadSummary>("/threads", {
+      method: "POST",
+      body: JSON.stringify({ project, title, goal }),
+    }),
+  thread: (id: string) => request<ThreadDetail>(`/threads/${id}`),
+  events: (id: string, afterSeq = 0, limit = 500) =>
+    request<EventItem[]>(`/threads/${id}/events?after_seq=${afterSeq}&limit=${limit}`),
+  runThread: (id: string, payload: { mode?: string; max_steps?: number } = {}) =>
+    request<RunResult>(`/threads/${id}/run`, {
+      method: "POST",
+      body: JSON.stringify({ mode: payload.mode ?? "agent", max_steps: payload.max_steps ?? 12 }),
+    }),
+  recover: (id: string) =>
+    request<{ recovered: string[] }>(`/threads/${id}/recover?force=true`, { method: "POST" }),
+  cancel: (id: string) => request<{ status: string }>(`/threads/${id}/cancel`, { method: "POST" }),
+  llm: () => request<LlmInfo>("/llm"),
+  providers: () => request<Provider[]>("/llm/providers"),
+  models: (provider: string, refresh = false) =>
+    request<ModelInfo[]>(`/llm/models?provider=${encodeURIComponent(provider)}&refresh=${refresh}`),
+  useLlm: (provider: string, model?: string) =>
+    request<LlmInfo>("/llm/use", {
+      method: "POST",
+      body: JSON.stringify({ provider, model }),
+    }),
+  testLlm: () => request<TestLlmResult>("/llm/test", { method: "POST" }),
+};
+
+export interface StreamHandlers {
+  onEvent: (event: EventItem) => void;
+  onDone: (status: string) => void;
+  onError?: () => void;
+}
+
+export function openThreadStream(
+  threadId: string,
+  afterSeq: number,
+  handlers: StreamHandlers,
+): EventSource {
+  const source = new EventSource(
+    `/api/v1/threads/${threadId}/stream?after_seq=${afterSeq}`,
+  );
+  source.onmessage = (message) => {
+    try {
+      handlers.onEvent(JSON.parse(message.data) as EventItem);
+    } catch {
+      /* ignore malformed frame */
+    }
+  };
+  source.addEventListener("done", (message: MessageEvent) => {
+    try {
+      handlers.onDone((JSON.parse(message.data) as { status: string }).status);
+    } catch {
+      handlers.onDone("");
+    }
+    source.close();
+  });
+  source.onerror = () => handlers.onError?.();
+  return source;
+}

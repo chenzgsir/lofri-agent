@@ -29,6 +29,8 @@ uv run ruff check .
 uv run mypy lofri
 uv run pytest
 uv run lofri demo
+uv run lofri web          # http://127.0.0.1:8420（UI + API）
+cd web && pnpm install && pnpm build   # 构建 UI 到 web/dist
 uv run lofri llm test   # 需配置 LOFRI_LLM_BASE_URL / LOFRI_LLM_MODEL
 uv run lofri llm providers
 uv run lofri llm models --provider deepseek
@@ -41,6 +43,8 @@ uv run lofri llm models --provider deepseek
 - `lofri/scheduler/`：租约、恢复、后续调度循环
 - `lofri/rpc/`：父 ↔ 子 JSONL RPC 帧
 - `lofri/runner/`：`supervisor.py`（父进程：租约/心跳/超时/RPC 分发）、`worker_main.py`（子进程：ReAct/Fake 执行）、`fake.py`（进程内测试用）
+- `lofri/server/`：FastAPI REST + SSE + 静态 UI 托管；`runs.py` 管理后台 Runner 线程
+- `web/`：Vue3 + Naive UI 前端（pnpm；只调用 `/api/v1`，不直连 DB/子进程）
 - `lofri/events/`：事件类型与信封
 
 ## 提交前检查

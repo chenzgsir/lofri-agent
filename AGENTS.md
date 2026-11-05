@@ -19,6 +19,7 @@
 8. **LLM Key 只在父进程**：Worker 子进程不得直连模型端点，必须走 `llm.chat` RPC；新增模型协议也在父进程适配层做。
 9. **工具只在父进程执行**：Worker 只发起 `tool.exec` 提案；所有路径校验/写入/策略在 `lofri/tools/` 与 `service/` 完成，禁止在子进程直接操作工作区。
 10. **厂商/模型只从注册表来**：新增厂商改 `lofri/llm/registry.py`；只有新协议才在 `lofri/llm/client.py` 加 adapter。CLI/业务层不得硬编码厂商名、base_url 或 Key；Key 只从环境变量/父进程读取。
+11. **DSH 凭据桥只读**：`lofri/llm/credentials.py` 只能读取 `~/.dsh/.credentials.yaml` 的 refs，禁止写回、打印或复制 Key；新增读取来源必须显式、可关闭（`LOFRI_DSH_CREDENTIALS=0`）。
 
 ## 命令
 

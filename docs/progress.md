@@ -2,6 +2,48 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-05 · M2.6 真实模型联调完成（本机 DSH / OpenCode Go）
+
+**目标**：找到本机已有的 DeepSeek 大模型配置，并用它跑通真实模型 + 工具调用 + 持久执行。
+
+**发现（只读，Key 未打印/未落盘）**
+
+| 位置 | 内容 |
+| --- | --- |
+| `~/.dsh/profiles/desktop/cordis.patch.yml` | provider `opencode-go`、model `deepseek-v4.1-flash` |
+| `~/.dsh/.credentials.yaml` → `refs` | `OPENCODE_GO_API_KEY`（与 `DEEPSEEK_API_KEY` 同值） |
+| DSH `app.asar` 的 pi-ai provider 元数据 | OpenCode Go OpenAI 兼容端点 `https://opencode.ai/inference/go/v1`；必需请求头 `x-opencode-session` |
+| `~/.opencode2dsh/agent-config.json.models.dev.json` | 80 个可选模型（deepseek-v4.1-flash / v4-pro / qwen3.8-flash / glm-5.3 …） |
+
+**已完成**
+
+| 交付 | 内容 |
+| --- | --- |
+| 新增厂商 | `opencode-go`（OpenAI 兼容、5 个模型、`x-opencode-session` 每客户端自动生成） |
+| DSH 凭据桥 | 只读解析 `~/.dsh/.credentials.yaml` 的 refs；`LOFRI_DSH_CREDENTIALS=0` 可关闭；`llm info` 显示 `key_src=dsh` |
+| 模型能力 | 注册表补 `deepseek-v4.1-flash`（1M ctx / 384k max / vision）等 |
+| 配置持久化 | `~/.lofri/llm.json` 保存 `opencode-go/deepseek-v4.1-flash`；后续 `lofri run` 默认使用 |
+
+**实测证据**
+
+- `lofri llm test`：`reply=ok`，prompt=37 / completion=12，延迟 2250ms。
+- 真实 Agent 任务（`lofri run`，deepseek-v4.1-flash）：6 步（3 次 LLM + fs.write / fs.read / finish），**2123 tokens**，attempt=1 直接 COMPLETED；产物 `agent-hello.txt` 内容为 `hello from deepseek-v4.1-flash`。
+- 说明：LLM Key 仍只在父进程；Worker 子进程只走 `llm.chat` RPC。
+
+**仍未完成（M3+）**
+
+1. 网关返回 `cost=0`，`usage_ledger.usd` 仍为 0；厂商计费/价格映射未接。
+2. `reasoning_content` 未持久化（本机 deepseek-v4.1-flash 多轮实测通过，但部分 DeepSeek 兼容实现要求回传）。
+3. DSH 凭据桥是本机便利功能，非通用能力；其他机器仍需环境变量或 Key。
+4. 真实模型 + 真实 `kill -9` 的联合故障测试待 M3 后补。
+5. 未接流式输出；真实模型首 token 等待约 1~2s。
+
+**下一步（M3）**
+
+- 审批 Gate + Policy（能力位/路径/命令白名单）+ shell/git 工具 + local 沙箱；把"真实模型 + 真实崩溃 + 审批恢复"串成 v0.2 演示。
+
+---
+
 ## 2026-11-05 · M2.5 厂商 / 模型可选项完成
 
 **目标**：参考成熟 Agent 的模型入口，把"单一 OpenAI 兼容客户端"升级为可选的厂商 + 模型 + 协议 + 发现体系。
@@ -10,7 +52,7 @@
 
 | 交付 | 内容 | 文件 |
 | --- | --- | --- |
-| 厂商注册表 | 18 个厂商 + `custom` + `scripted`；每个厂商含协议、默认模型、base_url、Key 环境变量、文档链接、内置模型目录 | `lofri/llm/registry.py` |
+| 厂商注册表 | 19 个厂商 + `custom` + `scripted`；每个厂商含协议、默认模型、base_url、Key 环境变量、文档链接、内置模型目录 | `lofri/llm/registry.py` |
 | 协议适配 | OpenAI 兼容（`openai` SDK）、Anthropic 原生 Messages（`anthropic` SDK，消息/工具/usage 归一）、Azure OpenAI、Scripted | `lofri/llm/client.py` |
 | 选择顺序 | 命令行 > 环境变量 > `~/.lofri/llm.json`（`lofri llm use`）> 厂商默认；Key 支持厂商标准 env 或 `LOFRI_LLM_API_KEY` | `registry.resolve_config` |
 | 模型发现 | OpenAI 兼容 `GET /models`、Anthropic `GET /v1/models`；结果缓存 `<home>/models/<provider>.json`（24h，`--refresh` 强制） | `lofri/llm/discovery.py` |

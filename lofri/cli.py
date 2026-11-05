@@ -338,7 +338,7 @@ def doctor() -> None:
         llm_line = (
             f"{resolved.provider}/{resolved.model} protocol={resolved.protocol} "
             f"base={resolved.base_url or '-'} key={resolved.masked_key} "
-            f"source={resolved.source}"
+            f"key_src={resolved.key_source} source={resolved.source}"
         )
     except LofriError as exc:
         llm_line = f"unconfigured ({exc})"
@@ -443,6 +443,7 @@ def llm_info() -> None:
     typer.echo(f"model    {resolved.model}")
     typer.echo(f"base_url {resolved.base_url or '-'}")
     typer.echo(f"api_key  {resolved.masked_key}")
+    typer.echo(f"key_src  {resolved.key_source}")
     typer.echo(f"source   {resolved.source}")
     typer.echo(f"prefs    {preference_path(settings.home)}")
 

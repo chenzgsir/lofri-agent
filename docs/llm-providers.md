@@ -40,6 +40,7 @@
 | zhipu | openai | glm-4-plus | `ZHIPUAI_API_KEY` | https://open.bigmodel.cn/api/paas/v4 |
 | siliconflow | openai | deepseek-ai/DeepSeek-V3 | `SILICONFLOW_API_KEY` | https://api.siliconflow.cn/v1 |
 | openrouter | openai | deepseek/deepseek-chat | `OPENROUTER_API_KEY` | https://openrouter.ai/api/v1 |
+| opencode-go | openai | deepseek-v4.1-flash | `OPENCODE_GO_API_KEY` / `OPENCODE_API_KEY`（或 DSH 凭据桥） | https://opencode.ai/inference/go/v1 |
 | together | openai | meta-llama/Llama-3.3-70B-Instruct-Turbo | `TOGETHER_API_KEY` | https://api.together.xyz/v1 |
 | fireworks | openai | accounts/fireworks/models/llama-v3p3-70b-instruct | `FIREWORKS_API_KEY` | https://api.fireworks.ai/inference/v1 |
 | ollama | openai | qwen2.5:14b | （无） | http://127.0.0.1:11434/v1 |
@@ -48,7 +49,17 @@
 | azure | azure | your-deployment | `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT` | endpoint 决定 |
 | custom | openai | 任意 | `LOFRI_LLM_API_KEY`（可选） | `LOFRI_LLM_BASE_URL` |
 
-别名：`gemini→google`、`claude→anthropic`、`kimi→moonshot`、`dashscope→qwen`、`glm→zhipu`、`grok→xai`、`local→ollama`、`azure-openai→azure`。
+别名：`gemini→google`、`claude→anthropic`、`kimi→moonshot`、`dashscope→qwen`、`glm→zhipu`、`grok→xai`、`local→ollama`、`opencode→opencode-go`、`azure-openai→azure`。
+
+### 3.1 本机 DSH 凭据桥（2026-11-05 实测）
+
+若本机安装了 DeepSeek Harness，`~/.dsh/.credentials.yaml` 的 `refs` 中通常已有 `OPENCODE_GO_API_KEY` / `DEEPSEEK_API_KEY`。`opencode-go` 提供商标记 `dsh_credentials=true`：
+
+- 解析顺序：`LOFRI_LLM_API_KEY` → 厂商 env → **DSH refs**（仅当该厂商允许）。
+- `lofri llm info` 会显示 `key_src=dsh`；Key 不落盘、不打印、不写事件。
+- 关闭：`LOFRI_DSH_CREDENTIALS=0`。
+- 本机实测：`opencode-go` + `deepseek-v4.1-flash`（base_url `https://opencode.ai/inference/go/v1`，需 `x-opencode-session`，客户端每个实例自动生成）。
+- DSH 自身 profile 的模型映射（`~/.dsh/profiles/desktop/cordis.patch.yml`）：provider `opencode-go`、model `deepseek-v4.1-flash`。
 
 ## 4. 选择顺序（优先级从高到低）
 

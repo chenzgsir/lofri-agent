@@ -105,6 +105,36 @@ def test_scripted_resolution(tmp_path: Path) -> None:
     assert resolved.model == "scripted-demo"
 
 
+def test_opencode_go_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "oc-test")
+    resolved = resolve_config(_settings(tmp_path, llm_provider="opencode-go"))
+    assert resolved.provider == "opencode-go"
+    assert resolved.model == "deepseek-v4.1-flash"
+    assert resolved.base_url == "https://opencode.ai/inference/go/v1"
+    assert resolved.session_header is True
+    assert resolved.model_spec is not None
+    assert resolved.model_spec.context_window == 1_000_000
+    assert get_provider("opencode").id == "opencode-go"
+
+
+def test_opencode_go_uses_dsh_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dsh = tmp_path / "dsh"
+    dsh.mkdir()
+    (dsh / ".credentials.yaml").write_text(
+        "version: 1\nrefs:\n  OPENCODE_GO_API_KEY: oc-test\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("DSH_HOME", str(dsh))
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    resolved = resolve_config(_settings(tmp_path, llm_provider="opencode-go"))
+    assert resolved.api_key == "oc-test"
+    assert resolved.key_source == "dsh"
+
+    monkeypatch.setenv("LOFRI_DSH_CREDENTIALS", "0")
+    with pytest.raises(ConfigError):
+        resolve_config(_settings(tmp_path, llm_provider="opencode-go"))
+
+
 def test_clear_preference(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     save_preference(settings.home, provider="ollama", model="qwen2.5:14b")

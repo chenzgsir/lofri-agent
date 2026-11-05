@@ -2,7 +2,7 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2 + M2.5**。已可运行：SQLite 事件日志、线程状态机、租约与恢复、CLI、真实子进程 Worker（JSONL RPC + 心跳）、LLM Agent 循环（OpenAI 兼容 + 工具调用 + 断点续跑）、**多厂商/多模型注册表与发现**。
+> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6**。已可运行：SQLite 事件日志、线程状态机、租约与恢复、CLI、真实子进程 Worker（JSONL RPC + 心跳）、LLM Agent 循环（多厂商 + 工具调用 + 断点续跑）、**真实 OpenCode Go / DeepSeek 模型联调通过**。
 > 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ LLM 厂商：[docs/llm-providers.md](./docs/llm-providers.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
@@ -26,8 +26,9 @@ uv run lofri show <thread-id>
 
 ## 支持的 LLM 厂商
 
-内置 **18 个厂商/入口**：OpenAI、Anthropic、DeepSeek、Google Gemini、Groq、Mistral、xAI、Moonshot/Kimi、Qwen、GLM、SiliconFlow、OpenRouter、Together、Fireworks、Ollama、vLLM、LM Studio、Azure OpenAI，另支持 `custom`（任意 OpenAI 兼容端点）与 `scripted`（离线演示）。
+内置 **19 个厂商/入口**：OpenAI、Anthropic、DeepSeek、Google Gemini、Groq、Mistral、xAI、Moonshot/Kimi、Qwen、GLM、SiliconFlow、OpenRouter、**OpenCode Go**、Together、Fireworks、Ollama、vLLM、LM Studio、Azure OpenAI，另支持 `custom`（任意 OpenAI 兼容端点）与 `scripted`（离线演示）。
 协议族：OpenAI 兼容 + Anthropic 原生 Messages + Azure。完整矩阵与新增厂商步骤见 [docs/llm-providers.md](./docs/llm-providers.md)。
+本机若已装 DeepSeek Harness，可自动复用其 `~/.dsh/.credentials.yaml` 中的 Key（`LOFRI_DSH_CREDENTIALS=0` 可关闭），`llm info` 会显示 `key_src=dsh`。
 
 ```bash
 uv run lofri llm providers                 # 厂商列表

@@ -12,6 +12,7 @@ from lofri.llm.client import (
     build_llm,
     default_demo_script,
 )
+from lofri.llm.credentials import read_dsh_refs, resolve_dsh_key
 from lofri.llm.discovery import fetch_models, load_cached, save_cache
 from lofri.llm.registry import (
     PROVIDERS,
@@ -45,7 +46,9 @@ __all__ = [
     "get_provider",
     "load_cached",
     "provider_ids",
+    "read_dsh_refs",
     "resolve_config",
+    "resolve_dsh_key",
     "save_cache",
     "save_preference",
 ]

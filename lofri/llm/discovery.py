@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +66,8 @@ def fetch_models(
         url = f"{base}/models"
         if resolved.api_key:
             headers["Authorization"] = f"Bearer {resolved.api_key}"
+    if resolved.session_header:
+        headers["x-opencode-session"] = str(uuid.uuid4())
 
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout_s)

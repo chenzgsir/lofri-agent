@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -395,12 +396,15 @@ def build_llm(settings: Settings) -> LLMClient:
     if resolved.protocol == "scripted":
         return ScriptedLLM(default_demo_script(), model=resolved.model)
     if resolved.protocol == "openai":
+        headers = dict(resolved.headers)
+        if resolved.session_header:
+            headers["x-opencode-session"] = str(uuid.uuid4())
         return OpenAIChatClient(
             base_url=resolved.base_url or "",
             api_key=resolved.api_key,
             model=resolved.model,
             timeout_s=settings.llm_timeout_s,
-            headers=dict(resolved.headers),
+            headers=headers,
         )
     if resolved.protocol == "anthropic":
         max_tokens = resolved.model_spec.max_output if resolved.model_spec else None

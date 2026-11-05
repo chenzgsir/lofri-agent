@@ -66,3 +66,4 @@
 | --- | --- | --- |
 | 2026-11-05 | 建立复用地图；锁定 openai/mcp/tenacity/structlog/typer/sse-starlette/Naive UI/promptfoo；ADR-7 改为采用 Naive UI；ADR-9 新增复用优先 | 用户设计原则：避免重复造轮子，设计不得弱于成熟开源 |
 | 2026-11-05 | M2.5：新增 `anthropic` 官方 SDK；新增厂商/模型注册表（自研，已评估 LiteLLM 不采用）；新增模型发现与缓存 | 用户要求完善 AI 厂商 API 与模型可选项 |
+| 2026-11-05 | M2.6：新增 `opencode-go` 厂商与 DSH 凭据桥（只读 `~/.dsh/.credentials.yaml`，可关闭）；真实模型联调通过 | 本机已有 DeepSeek/OpenCode Go 配置，避免重复配 Key |

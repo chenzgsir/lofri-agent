@@ -533,7 +533,7 @@ loop (max_steps, budget):
 
 ### 6.5 模型网关
 
-- **厂商/模型入口**：内置 18 个厂商（OpenAI、Anthropic、DeepSeek、Gemini、Groq、Mistral、xAI、Moonshot、Qwen、GLM、SiliconFlow、OpenRouter、Together、Fireworks、Ollama、vLLM、LM Studio、Azure OpenAI）+ `custom`（任意 OpenAI 兼容端点）+ `scripted`（离线演示）；协议族为 OpenAI 兼容 / Anthropic 原生 / Azure。
+- **厂商/模型入口**：内置 19 个厂商（OpenAI、Anthropic、DeepSeek、Gemini、Groq、Mistral、xAI、Moonshot、Qwen、GLM、SiliconFlow、OpenRouter、OpenCode Go、Together、Fireworks、Ollama、vLLM、LM Studio、Azure OpenAI）+ `custom`（任意 OpenAI 兼容端点）+ `scripted`（离线演示）；协议族为 OpenAI 兼容 / Anthropic 原生 / Azure。
 - 选择顺序：命令行参数 > 环境变量 > `~/.lofri/llm.json`（`lofri llm use`）> 厂商默认；Key 支持厂商标准环境变量或 `LOFRI_LLM_API_KEY`，**只在父进程**。
 - 模型目录：内置 seed + `lofri llm models --refresh` 从厂商 `/models` 拉取实时列表并缓存（24h）；模型 id 可任意覆盖，注册表不是白名单。详见 [docs/llm-providers.md](./docs/llm-providers.md)。
 - 统一 `POST /v1/chat/completions` 语义，兼容 OpenAI 工具调用格式；对本地模型做能力探测与适配（是否支持 tools / JSON mode / 流式工具调用）；

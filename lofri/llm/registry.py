@@ -43,6 +43,8 @@ class ProviderSpec:
     models: tuple[ModelSpec, ...] = ()
     headers: tuple[tuple[str, str], ...] = ()
     requires_api_key: bool = True
+    requires_session_header: bool = False
+    dsh_credentials: bool = False
     note: str = ""
 
 
@@ -240,6 +242,25 @@ PROVIDERS: dict[str, ProviderSpec] = {
         headers=(("X-Title", "Lofri"),),
         note="300+ models behind one key; model ids use vendor/model",
     ),
+    "opencode-go": ProviderSpec(
+        id="opencode-go",
+        label="OpenCode Go",
+        protocol="openai",
+        base_url="https://opencode.ai/inference/go/v1",
+        default_model="deepseek-v4.1-flash",
+        api_key_envs=("OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"),
+        docs_url="https://opencode.ai/go",
+        models=(
+            _m("deepseek-v4.1-flash", ctx=1_000_000, out=384_000, vision=True),
+            _m("deepseek-v4-pro", ctx=1_000_000, out=384_000),
+            _m("deepseek-v4-flash", ctx=1_000_000, out=384_000),
+            _m("qwen3.8-flash", ctx=1_000_000, out=131_072, vision=True),
+            _m("glm-5.3", ctx=1_000_000, out=131_072),
+        ),
+        requires_session_header=True,
+        dsh_credentials=True,
+        note="OpenCode Go gateway; requires x-opencode-session (added per client)",
+    ),
     "together": ProviderSpec(
         id="together",
         label="Together AI",
@@ -325,6 +346,8 @@ PROVIDER_ALIASES: dict[str, str] = {
     "azure-openai": "azure",
     "azure_openai": "azure",
     "local": "ollama",
+    "opencode": "opencode-go",
+    "opencode_go": "opencode-go",
 }
 
 AZURE_API_VERSION_DEFAULT = "2024-10-21"
@@ -365,6 +388,8 @@ class ResolvedConfig:
     model_spec: ModelSpec | None = None
     source: str = "provider-default"
     api_version: str | None = None
+    session_header: bool = False
+    key_source: str = "none"
 
     @property
     def masked_key(self) -> str:
@@ -449,6 +474,7 @@ def resolve_config(settings: Settings, *, require_key: bool = True) -> ResolvedC
             base_url=None,
             api_key=None,
             source=source,
+            key_source="none",
         )
     if provider_id == "custom":
         custom_model = settings.llm_model or str(preference.get("model") or "custom-model")
@@ -464,6 +490,7 @@ def resolve_config(settings: Settings, *, require_key: bool = True) -> ResolvedC
             base_url=custom_base_url,
             api_key=custom_api_key,
             source="custom",
+            key_source="env" if custom_api_key else "none",
         )
 
     spec = get_provider(provider_id)
@@ -472,6 +499,13 @@ def resolve_config(settings: Settings, *, require_key: bool = True) -> ResolvedC
         settings.llm_base_url or str(preference.get("base_url") or "") or spec.base_url
     )
     api_key = settings.llm_api_key or _first_env(spec.api_key_envs)
+    key_source = "env" if api_key else "none"
+    if api_key is None and spec.dsh_credentials:
+        from lofri.llm.credentials import resolve_dsh_key
+
+        api_key = resolve_dsh_key(spec.api_key_envs)
+        if api_key:
+            key_source = "dsh"
     if spec.requires_api_key and not api_key and require_key:
         envs = " / ".join(spec.api_key_envs) or "LOFRI_LLM_API_KEY"
         raise ConfigError(
@@ -503,4 +537,6 @@ def resolve_config(settings: Settings, *, require_key: bool = True) -> ResolvedC
         model_spec=find_model(spec.id, model),
         source=source,
         api_version=api_version,
+        session_header=spec.requires_session_header,
+        key_source=key_source,
     )

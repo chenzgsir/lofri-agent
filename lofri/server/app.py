@@ -28,9 +28,12 @@ from lofri.llm.registry import (
 )
 from lofri.server.runs import RunManager
 from lofri.server.schemas import (
+    ApprovalOut,
     ArtifactOut,
     CreateProjectRequest,
     CreateThreadRequest,
+    DecideApprovalRequest,
+    DecideApprovalResponse,
     EventOut,
     HealthOut,
     LlmInfoOut,
@@ -118,6 +121,30 @@ def _thread_summary(row: Any, project_names: dict[str, str]) -> ThreadSummary:
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
         summary=str(row["summary"]),
+    )
+
+
+def _approval_out(row: Any, service: ThreadService) -> ApprovalOut:
+    request: dict[str, Any] = {}
+    try:
+        parsed = json.loads(row["request_json"])
+        if isinstance(parsed, dict):
+            request = parsed
+    except json.JSONDecodeError:
+        request = {}
+    thread = service.get_thread(str(row["thread_id"]))
+    return ApprovalOut(
+        id=str(row["id"]),
+        thread_id=str(row["thread_id"]),
+        thread_title=str(thread["title"]) if thread is not None else None,
+        tool_call_id=row["tool_call_id"],
+        kind=str(row["kind"]),
+        request=request,
+        status=str(row["status"]),
+        created_at=str(row["created_at"]),
+        decided_by=row["decided_by"],
+        decided_at=row["decided_at"],
+        reason=row["reason"],
     )
 
 
@@ -303,6 +330,10 @@ def create_app(
             "steps": [step.model_dump() for step in steps],
             "artifacts": [artifact.model_dump() for artifact in artifacts],
             "messages": [message.model_dump() for message in messages],
+            "approvals": [
+                _approval_out(row, thread_service).model_dump()
+                for row in thread_service.list_approvals(thread_id=thread_id)
+            ],
             "run": {
                 "state": record.state if record else "idle",
                 "error": record.error if record else None,
@@ -430,6 +461,49 @@ def create_app(
         except LofriError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"status": status}
+
+    # ----------------------------------------------------------------- approvals
+    @api.get("/approvals", response_model=list[ApprovalOut])
+    def list_approvals(
+        status: str | None = Query(default="pending"),
+        thread_id: str | None = Query(default=None),
+    ) -> list[ApprovalOut]:
+        rows = thread_service.list_approvals(status=status, thread_id=thread_id)
+        return [_approval_out(row, thread_service) for row in rows]
+
+    @api.post("/approvals/{approval_id}/decide", response_model=DecideApprovalResponse)
+    def decide_approval(
+        approval_id: str, payload: DecideApprovalRequest
+    ) -> DecideApprovalResponse:
+        try:
+            result = thread_service.decide_approval(
+                approval_id,
+                decision=payload.decision,
+                reviewer=payload.reviewer,
+                reason=payload.reason,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        run_state = None
+        run_error = None
+        if payload.auto_run:
+            try:
+                record = run_manager.start(str(result["thread_id"]), RunRequest())
+                run_state = record.state
+            except LofriError as exc:
+                run_error = str(exc)
+        return DecideApprovalResponse(
+            approval_id=str(result["approval_id"]),
+            thread_id=str(result["thread_id"]),
+            decision=str(result["decision"]),
+            thread_status=str(result["thread_status"]),
+            tool=result.get("tool"),
+            args=result.get("args") if isinstance(result.get("args"), dict) else None,
+            run_state=run_state,
+            run_error=run_error,
+        )
 
     # ----------------------------------------------------------------------- llm
     @api.get("/llm", response_model=LlmInfoOut)

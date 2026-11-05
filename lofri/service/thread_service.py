@@ -10,7 +10,9 @@ from typing import Any
 from lofri.config import Settings
 from lofri.errors import ConflictError, NotFoundError
 from lofri.events.models import Event, EventType
+from lofri.service.policy import ToolDecision, evaluate
 from lofri.store import (
+    repo_approvals,
     repo_artifacts,
     repo_events,
     repo_leases,
@@ -18,6 +20,7 @@ from lofri.store import (
     repo_projects,
     repo_steps,
     repo_threads,
+    repo_tool_calls,
     repo_usage,
 )
 from lofri.store.db import Database
@@ -363,6 +366,266 @@ class ThreadService:
                 tool_calls=tool_calls,
                 tool_call_id=tool_call_id,
             )
+
+    # ----------------------------------------------------------- approvals/policy
+    def _project_policy(self, conn: sqlite3.Connection, thread_id: str) -> dict[str, Any]:
+        thread = repo_threads.get_thread(conn, thread_id)
+        if thread is None:
+            raise NotFoundError(f"thread not found: {thread_id}")
+        project = repo_projects.get_project(conn, str(thread["project_id"]))
+        if project is None or not project["policy_json"]:
+            return {}
+        try:
+            value = json.loads(project["policy_json"])
+        except json.JSONDecodeError:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def evaluate_tool(self, thread_id: str, tool: str, args: dict[str, Any]) -> ToolDecision:
+        with self.db.transaction() as conn:
+            policy = self._project_policy(conn, thread_id)
+        return evaluate(tool, args, policy)
+
+    def get_tool_call(self, tool_call_id: str | None) -> sqlite3.Row | None:
+        if not tool_call_id:
+            return None
+        return repo_tool_calls.get_by_call_id(self.db.conn, tool_call_id)
+
+    def list_tool_calls(self, thread_id: str) -> list[sqlite3.Row]:
+        return repo_tool_calls.list_for_thread(self.db.conn, thread_id)
+
+    def park_tool_call(
+        self,
+        thread_id: str,
+        step_id: str | None,
+        tool: str,
+        args: dict[str, Any],
+        tool_call_id: str | None,
+        decision: ToolDecision,
+    ) -> str:
+        """Persist an awaiting-approval tool call and park the thread. Returns approval id."""
+        with self.db.transaction() as conn:
+            thread = repo_threads.get_thread(conn, thread_id)
+            if thread is None:
+                raise NotFoundError(f"thread not found: {thread_id}")
+            if thread["status"] != "RUNNING":
+                raise ConflictError(f"thread {thread_id} is {thread['status']}, expected RUNNING")
+            step = repo_steps.get_step(conn, step_id) if step_id else None
+            call_row_id = repo_tool_calls.create_tool_call(
+                conn,
+                thread_id=thread_id,
+                step_id=step_id,
+                tool_name=tool,
+                args=args,
+                status="awaiting_approval",
+                risk=decision.risk,
+                tool_call_id=tool_call_id,
+            )
+            approval_id = repo_approvals.create_approval(
+                conn,
+                thread_id=thread_id,
+                tool_call_id=call_row_id,
+                request={
+                    "tool": tool,
+                    "args": args,
+                    "risk": decision.risk,
+                    "reason": decision.reason,
+                },
+            )
+            repo_tool_calls.set_status(
+                conn, call_row_id, "awaiting_approval", approval_id=approval_id
+            )
+            if step is not None:
+                repo_steps.finish_step(
+                    conn,
+                    thread_id=thread_id,
+                    step_no=int(step["step_no"]),
+                    attempt=int(step["attempt"]),
+                    status="interrupted",
+                )
+                repo_events.append_event(
+                    conn,
+                    thread_id=thread_id,
+                    type=EventType.STEP_INTERRUPTED,
+                    actor="supervisor",
+                    step_id=step_id,
+                    payload={"step_no": int(step["step_no"]), "reason": "awaiting_approval"},
+                )
+            updated = repo_threads.update_status_cas(
+                conn, thread_id, "RUNNING", "WAITING_APPROVAL"
+            )
+            if not updated:
+                raise ConflictError(f"thread {thread_id} changed while parking")
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.THREAD_STATUS_CHANGED,
+                actor="supervisor",
+                payload={
+                    "from": "RUNNING",
+                    "to": "WAITING_APPROVAL",
+                    "trigger": "approval_required",
+                    "tool": tool,
+                },
+            )
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.APPROVAL_REQUESTED,
+                actor="supervisor",
+                payload={
+                    "approval_id": approval_id,
+                    "tool": tool,
+                    "args": args,
+                    "risk": decision.risk,
+                },
+            )
+            repo_leases.release(conn, repo_leases.thread_resource(thread_id))
+            return approval_id
+
+    def record_tool_result(
+        self,
+        thread_id: str,
+        tool_call_id: str | None,
+        tool: str,
+        args: dict[str, Any],
+        risk: str,
+        result: dict[str, Any],
+    ) -> None:
+        with self.db.transaction() as conn:
+            existing = repo_tool_calls.get_by_call_id(conn, tool_call_id) if tool_call_id else None
+            if existing is None:
+                row_id = repo_tool_calls.create_tool_call(
+                    conn,
+                    thread_id=thread_id,
+                    step_id=None,
+                    tool_name=tool,
+                    args=args,
+                    status="running",
+                    risk=risk,
+                    tool_call_id=tool_call_id,
+                )
+            else:
+                row_id = str(existing["id"])
+            repo_tool_calls.set_status(conn, row_id, "succeeded", result=result)
+
+    def record_tool_denied(
+        self,
+        thread_id: str,
+        tool_call_id: str | None,
+        tool: str,
+        args: dict[str, Any],
+        risk: str,
+        reason: str,
+    ) -> None:
+        with self.db.transaction() as conn:
+            existing = repo_tool_calls.get_by_call_id(conn, tool_call_id) if tool_call_id else None
+            if existing is None:
+                row_id = repo_tool_calls.create_tool_call(
+                    conn,
+                    thread_id=thread_id,
+                    step_id=None,
+                    tool_name=tool,
+                    args=args,
+                    status="running",
+                    risk=risk,
+                    tool_call_id=tool_call_id,
+                )
+            else:
+                row_id = str(existing["id"])
+            repo_tool_calls.set_status(conn, row_id, "denied", error=reason)
+
+    def get_approval(self, approval_id: str) -> sqlite3.Row | None:
+        return repo_approvals.get_approval(self.db.conn, approval_id)
+
+    def list_approvals(
+        self, *, status: str | None = None, thread_id: str | None = None
+    ) -> list[sqlite3.Row]:
+        return repo_approvals.list_approvals(self.db.conn, status=status, thread_id=thread_id)
+
+    def decide_approval(
+        self,
+        approval_id: str,
+        *,
+        decision: str,
+        reviewer: str = "user",
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            approval = repo_approvals.get_approval(conn, approval_id)
+            if approval is None:
+                raise NotFoundError(f"approval not found: {approval_id}")
+            if approval["status"] != "pending":
+                raise ConflictError(f"approval is already {approval['status']}")
+            thread_id = str(approval["thread_id"])
+            thread = repo_threads.get_thread(conn, thread_id)
+            if thread is None:
+                raise NotFoundError(f"thread not found: {thread_id}")
+            if thread["status"] != "WAITING_APPROVAL":
+                raise ConflictError(
+                    f"thread {thread_id} is {thread['status']}, expected WAITING_APPROVAL"
+                )
+            call_row_id = str(approval["tool_call_id"] or "")
+            call = repo_tool_calls.get_tool_call(conn, call_row_id)
+            repo_approvals.decide(
+                conn,
+                approval_id,
+                decision=decision,
+                reviewer=reviewer,
+                reason=reason,
+            )
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.APPROVAL_DECIDED,
+                actor=reviewer,
+                payload={"approval_id": approval_id, "decision": decision, "reason": reason},
+            )
+            if decision == "approve":
+                if call is not None:
+                    repo_tool_calls.set_status(conn, call_row_id, "approved")
+            else:
+                if call is not None:
+                    repo_tool_calls.set_status(
+                        conn, call_row_id, "denied", error=reason or "rejected by user"
+                    )
+                    repo_messages.append_message(
+                        conn,
+                        thread_id=thread_id,
+                        role="tool",
+                        content=f"DENIED by user: {reason or 'rejected'}",
+                        tool_call_id=call["tool_call_id"],
+                    )
+            updated = repo_threads.update_status_cas(
+                conn, thread_id, "WAITING_APPROVAL", "PENDING"
+            )
+            if not updated:
+                raise ConflictError(f"thread {thread_id} changed while approving")
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.THREAD_STATUS_CHANGED,
+                actor="user",
+                payload={
+                    "from": "WAITING_APPROVAL",
+                    "to": "PENDING",
+                    "trigger": "requeue",
+                },
+            )
+            repo_leases.release(conn, repo_leases.thread_resource(thread_id))
+            request = {}
+            try:
+                request = json.loads(approval["request_json"])
+            except json.JSONDecodeError:
+                request = {}
+            return {
+                "approval_id": approval_id,
+                "thread_id": thread_id,
+                "decision": decision,
+                "thread_status": "PENDING",
+                "tool": request.get("tool"),
+                "args": request.get("args"),
+            }
 
     def list_messages(self, thread_id: str) -> list[dict[str, Any]]:
         return repo_messages.list_messages(self.db.conn, thread_id)

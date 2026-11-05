@@ -22,6 +22,7 @@ import {
 import {
   api,
   openThreadStream,
+  type Approval,
   type EventItem,
   type Step,
   type ThreadDetail,
@@ -47,6 +48,9 @@ const terminal = computed(() =>
 const canRun = computed(() => detail.value?.status === "PENDING");
 const canRecover = computed(() => detail.value?.status === "RUNNING");
 const canCancel = computed(() => !!detail.value && !terminal.value);
+const pendingApprovals = computed(
+  () => detail.value?.approvals.filter((item) => item.status === "pending") ?? [],
+);
 
 const stepColumns = [
   { title: "步骤", key: "step_no", width: 70 },
@@ -164,6 +168,19 @@ async function cancelThread() {
   }
 }
 
+async function decideApproval(approval: Approval, decision: "approve" | "reject") {
+  busy.value = "approval";
+  try {
+    await api.decideApproval(approval.id, decision, undefined, true);
+    message.success(decision === "approve" ? "已批准，继续执行" : "已拒绝，交回模型处理");
+    scheduleReload(300);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    busy.value = "";
+  }
+}
+
 function statusType(status: string) {
   if (status === "COMPLETED") return "success" as const;
   if (status === "FAILED" || status === "CANCELLED") return "error" as const;
@@ -245,6 +262,45 @@ function pretty(value: unknown) {
       <NAlert v-if="detail?.run?.error" type="warning" title="运行错误" style="margin-bottom: 14px">
         {{ detail.run.error }}
       </NAlert>
+
+      <NCard
+        v-if="pendingApprovals.length"
+        size="small"
+        title="需要你的审批"
+        style="margin-bottom: 16px"
+      >
+        <div
+          v-for="approval in pendingApprovals"
+          :key="approval.id"
+          style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px"
+        >
+          <div style="display: flex; align-items: center; gap: 8px">
+            <NTag size="small" type="warning">{{ approval.request.risk || "risk" }}</NTag>
+            <b class="mono">{{ approval.request.tool }}</b>
+          </div>
+          <pre class="payload" style="max-height: 160px; overflow: auto">{{
+            pretty(approval.request.args)
+          }}</pre>
+          <div style="font-size: 12px; opacity: 0.65">{{ approval.request.reason }}</div>
+          <NSpace>
+            <NButton
+              type="primary"
+              size="small"
+              :loading="busy === 'approval'"
+              @click="decideApproval(approval, 'approve')"
+            >
+              批准并继续
+            </NButton>
+            <NButton
+              size="small"
+              :loading="busy === 'approval'"
+              @click="decideApproval(approval, 'reject')"
+            >
+              拒绝
+            </NButton>
+          </NSpace>
+        </div>
+      </NCard>
 
       <div v-if="detail" style="display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px">
         <NCard size="small" title="执行时间线">

@@ -92,8 +92,8 @@ class RunManager:
                 crash_after=request.crash_after,
                 llm=llm,
             )
-            supervisor.run()
-            record.state = "completed"
+            status = supervisor.run()
+            record.state = "waiting_approval" if status == "WAITING_APPROVAL" else "completed"
         except LofriError as exc:
             record.state = "error"
             record.error = f"{type(exc).__name__}: {exc}"

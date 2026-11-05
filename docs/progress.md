@@ -2,6 +2,48 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-05 · M3 审批 Gate + 权限策略 + shell/git 工具完成
+
+**目标**：让高风险操作真正"停下来等人批"，批准后自动续跑、拒绝后把拒绝作为工具结果交回模型；同时补上 shell/git 工具，使 Agent 能处理真实研发任务。
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| 数据模型 | `tool_calls.tool_call_id` + 审批索引；migration `0002_approvals.sql` | `lofri/store/migrations/0002_approvals.sql` |
+| 工具审计 | 工具调用意图/结果持久化；approval 关联；状态 `running/succeeded/failed/denied/awaiting_approval/approved` | `repo_tool_calls.py`、`repo_approvals.py` |
+| 权限策略 | 能力位（fs.read/write、vcs.read/write、exec）+ 默认策略；shell 默认审批；危险命令 deny-list；git commit/push 审批；未知工具拒绝 | `lofri/service/policy.py` |
+| 暂停/恢复 | `tool.exec` → policy → 创建审批 + 工具行 + 步骤 `interrupted` + 线程 `WAITING_APPROVAL` + 释放租约 + Worker 退出；批准 `→ PENDING`，拒绝写入 `DENIED` 工具消息 | `ThreadService.park_tool_call / decide_approval`、`supervisor.py` |
+| 新工具 | `shell_exec`（工作目录、超时、输出截断、deny-list）、`git`（status/diff/log/commit/push） | `lofri/tools/runtime.py` |
+| API | `GET /approvals`、`POST /approvals/{id}/decide`（支持 auto-run）；线程详情包含 approvals | `lofri/server/app.py` |
+| UI | 新增"审批"页；任务详情显示待审批卡片（批准并继续/拒绝）；仪表盘"待审批"统计 | `web/src/views/Approvals.vue` 等 |
+| CLI | `lofri approvals`、`lofri approve <id> [--reject]` | `lofri/cli.py` |
+
+**实测证据（真实模型 + 真实审批）**
+
+- 任务：让 `deepseek-v4.1-flash` 调用 `shell_exec echo approved-from-ui`：
+  `RUNNING → WAITING_APPROVAL`（审批 `apv_...`）→ Web/API 批准 → 自动续跑 → **COMPLETED（attempt=2，5 步，1582 tokens）**；
+  工具消息 `stdout: approved-from-ui`。
+- 拒绝路径（单元测试）：审批拒绝后写入 `DENIED by user: ...` 工具消息，模型继续执行替代方案并完成。
+- 策略拒绝（单元测试）：`rm -rf /` 被 deny-list 直接拒绝，不进入审批。
+- 测试：**78 passed**（新增 policy 6、approval 3、API 1）；ruff、mypy 全绿。
+- 截图：`docs/screenshots/approvals.png`（当前 UI 里保留了一个待审批 demo 任务可直接试）。
+
+**当前边界**
+
+1. **审批暂停时 Worker 直接退出**（不占进程），批准后自动重新拉起；符合"审批即退出"设计，但审批等待期间 SSE 页面会一直保持连接（已确认无资源泄漏）。
+2. shell 执行依赖"默认策略 + deny-list + 人工审批"，还没有 Docker/gVisor 沙箱；M3 只完成策略与审批层。
+3. 审批没有超时自动拒绝、没有"永久允许此命令"、没有多级审批；策略 UI 尚未开放（项目策略只支持 API/配置写入）。
+4. shell 的 Windows 进程树/Job Object 还未接入；长输出只截断不落 artifact。
+5. 任务详情截图在 SSE 长连接页面下 headless 截图会挂起（浏览器工具限制），审批页截图正常。
+
+**下一步（M5）**
+
+- 第一个真实研发场景：PR 预评审（拉取 diff → 结构化评论 → Review API 回写），把 M3 的审批/工具链用于真实仓库。
+- 同时补 Docker 沙箱后端与 shell 输出 artifact 化；M4 遗留的 run 状态持久化、前端 code split 可顺手做。
+
+---
+
 ## 2026-11-05 · M4 Web API + UI 完成（可用界面）
 
 **目标**：从 CLI-only 推进到"打开浏览器就能建任务、看实时执行、切模型、下载产物"的完整交互。

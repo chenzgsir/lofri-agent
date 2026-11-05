@@ -510,11 +510,11 @@ loop (max_steps, budget):
 
 | 工具 | 能力 | 默认权限 |
 | --- | --- | --- |
-| `fs_read` | 读取项目目录内文件 | 允许（路径白名单） |
-| `fs_write` | 写/改文件 | 需审批（可配置为自动，限白名单路径） |
-| `shell` | 执行命令 | 需审批 + 命令白名单 + 超时/输出截断 |
-| `git` | status/diff/branch/commit/push | commit 允许；push 需审批 |
-| `http` | 发起 HTTP 请求 | 默认禁止，按域名白名单开启 |
+| `fs_read` / `fs_list` | 读取/列出项目目录内文件 | 允许（路径 jail） |
+| `fs_write` | 写/改文件 | 允许（路径 jail；可配置为需审批） |
+| `shell_exec` | 在工作目录执行命令 | **需审批**；危险命令 deny-list 直接拒绝；超时/输出截断 |
+| `git` | status/diff/log/commit/push | status/diff/log 允许；commit/push 需审批 |
+| `http` | 发起 HTTP 请求 | 默认禁止（P1，域名白名单） |
 
 **MCP 支持（双向，MVP 只做 Client）**：
 - **Client**：连接外部 MCP Server（stdio / Streamable HTTP），工具以 `mcp:<server>:<tool>` 命名进入注册表，权限与审计规则一视同仁；

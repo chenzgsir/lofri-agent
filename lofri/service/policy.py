@@ -1,0 +1,110 @@
+"""Tool policy: deterministic capability/allowlist checks before execution.
+
+Approval is a policy outcome, not a model decision: runtime tools never bypass
+this module. Defaults are conservative: shell always requires approval, git
+write operations require approval, destructive commands are denied outright.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any
+
+DEFAULT_CAPABILITIES = frozenset({"fs.read", "fs.write", "vcs.read", "vcs.write", "exec"})
+
+TOOL_CAPABILITIES: dict[str, tuple[str, ...]] = {
+    "fs_read": ("fs.read",),
+    "fs_list": ("fs.read",),
+    "fs_write": ("fs.write",),
+    "finish": (),
+    "shell_exec": ("exec",),
+    "git": ("vcs.read",),
+}
+
+TOOL_RISK: dict[str, str] = {
+    "fs_read": "read",
+    "fs_list": "read",
+    "fs_write": "write",
+    "finish": "none",
+    "shell_exec": "exec",
+    "git": "write",
+}
+
+_GIT_READ_ACTIONS = {"status", "diff", "log"}
+_GIT_WRITE_ACTIONS = {"commit", "push"}
+
+_DANGEROUS_PATTERNS = [
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)\s+(/|~|\$HOME)",
+        r"\bmkfs(\.|\s)",
+        r"\bformat\s+[a-z]:",
+        r"\bdiskpart\b",
+        r"\bshutdown\b",
+        r"\breboot\b",
+        r"\breg\s+delete\b",
+        r"\bdel\s+/[fsq]\b.*[a-z]:\\",
+        r"c:\\windows\\system32",
+        r"\bcurl\b[^|]*\|\s*(sh|bash)\b",
+        r"\bwget\b[^|]*\|\s*(sh|bash)\b",
+        r":\(\)\s*\{",
+    )
+]
+
+
+@dataclass(frozen=True)
+class ToolDecision:
+    kind: str  # allow | approval | deny
+    risk: str
+    reason: str = ""
+
+
+def _policy_capabilities(policy: dict[str, Any]) -> frozenset[str]:
+    raw = policy.get("capabilities")
+    if not isinstance(raw, list) or not raw:
+        return DEFAULT_CAPABILITIES
+    return frozenset(str(item) for item in raw)
+
+
+def _deny(reason: str, risk: str) -> ToolDecision:
+    return ToolDecision(kind="deny", risk=risk, reason=reason)
+
+
+def evaluate(tool: str, args: dict[str, Any], policy: dict[str, Any] | None = None) -> ToolDecision:
+    policy = policy or {}
+    capabilities = _policy_capabilities(policy)
+    risk = TOOL_RISK.get(tool, "external")
+
+    required = TOOL_CAPABILITIES.get(tool)
+    if required is None:
+        return _deny(f"unknown tool: {tool}", risk)
+    for capability in required:
+        if capability not in capabilities:
+            return _deny(f"capability not granted: {capability}", risk)
+
+    if tool == "finish" or tool in {"fs_read", "fs_list", "fs_write"}:
+        return ToolDecision(kind="allow", risk=risk)
+
+    if tool == "shell_exec":
+        command = str(args.get("command", ""))
+        if not command.strip():
+            return _deny("empty command", risk)
+        for pattern in _DANGEROUS_PATTERNS:
+            if pattern.search(command):
+                return _deny("command matches deny-list", risk)
+        return ToolDecision(kind="approval", risk=risk, reason="shell command requires approval")
+
+    if tool == "git":
+        action = str(args.get("action", "status"))
+        if action in _GIT_READ_ACTIONS:
+            return ToolDecision(kind="allow", risk="read")
+        if action in _GIT_WRITE_ACTIONS:
+            if "vcs.write" not in capabilities:
+                return _deny("capability not granted: vcs.write", risk)
+            return ToolDecision(
+                kind="approval", risk=risk, reason=f"git {action} requires approval"
+            )
+        return _deny(f"unsupported git action: {action}", risk)
+
+    return _deny(f"tool not permitted: {tool}", risk)

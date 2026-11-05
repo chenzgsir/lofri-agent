@@ -31,6 +31,7 @@ from lofri.errors import (
     RpcError,
     WorkerCrashed,
     WorkerError,
+    WorkerParked,
     WorkerTimeout,
 )
 from lofri.events.models import EventType
@@ -120,21 +121,35 @@ class WorkerSupervisor:
         self._last_activity = now
         self._last_ping = now
 
-        while True:
-            now = time.monotonic()
-            inactive = now - self._last_activity
-            if inactive > self.timeout_s:
-                raise WorkerTimeout(self.timeout_s)
-            wait = min(self.heartbeat_s, self.timeout_s - inactive)
-            try:
-                line = self._lines.get(timeout=max(0.01, wait))
-            except queue.Empty:
-                self._heartbeat(now)
-                continue
-            if line is None:
-                break
-            self._last_activity = time.monotonic()
-            self._handle_line(line)
+        try:
+            while True:
+                now = time.monotonic()
+                inactive = now - self._last_activity
+                if inactive > self.timeout_s:
+                    raise WorkerTimeout(self.timeout_s)
+                wait = min(self.heartbeat_s, self.timeout_s - inactive)
+                try:
+                    line = self._lines.get(timeout=max(0.01, wait))
+                except queue.Empty:
+                    self._heartbeat(now)
+                    continue
+                if line is None:
+                    break
+                self._last_activity = time.monotonic()
+                self._handle_line(line)
+        except WorkerParked as parked:
+            self._kill()
+            self._exit_code = self._proc.poll() if self._proc is not None else None
+            self._append_event(
+                EventType.WORKER_EXITED,
+                {
+                    "reason": "parked_for_approval",
+                    "approval_id": parked.approval_id,
+                    "stderr": list(self._stderr)[-5:],
+                },
+            )
+            self._exit_recorded = True
+            return "WAITING_APPROVAL"
 
         self._wait_for_exit()
         self._append_event(
@@ -209,6 +224,8 @@ class WorkerSupervisor:
         params = message.get("params") or {}
         try:
             result = self._dispatch(method, params)
+        except WorkerParked:
+            raise
         except Exception as exc:  # keep child honest, then fail the run
             self._reply(request_id, ok=False, error=f"{type(exc).__name__}: {exc}")
             raise WorkerError(f"checkpoint {method} failed: {exc}") from exc
@@ -299,24 +316,86 @@ class WorkerSupervisor:
             args = params.get("args") or {}
             if not isinstance(args, dict):
                 raise RpcError("tool args must be an object")
+            tool_call_id = params.get("tool_call_id")
+            tool_step_id = params.get("step_id")
+            existing = self.service.get_tool_call(tool_call_id)
+            if existing is not None and existing["status"] == "denied":
+                denied = {"ok": False, "error": "denied by user"}
+                return {
+                    "result": denied,
+                    "message": {
+                        "role": "tool",
+                        "content": tool_result_content(denied),
+                        "tool_call_id": tool_call_id,
+                    },
+                }
+            approved = existing is not None and existing["status"] == "approved"
+            if not approved:
+                decision = self.service.evaluate_tool(self.thread_id, tool_name, args)
+                if decision.kind == "approval":
+                    approval_id = self.service.park_tool_call(
+                        self.thread_id,
+                        tool_step_id,
+                        tool_name,
+                        args,
+                        tool_call_id,
+                        decision,
+                    )
+                    raise WorkerParked(approval_id)
+                if decision.kind == "deny":
+                    denied = {"ok": False, "error": decision.reason}
+                    message = self.service.append_message(
+                        self.thread_id,
+                        role="tool",
+                        content=tool_result_content(denied),
+                        tool_call_id=tool_call_id,
+                    )
+                    self.service.record_tool_denied(
+                        self.thread_id,
+                        tool_call_id,
+                        tool_name,
+                        args,
+                        decision.risk,
+                        decision.reason,
+                    )
+                    self.service.append_event(
+                        self.thread_id,
+                        EventType.TOOL_CALL_DENIED,
+                        actor="supervisor",
+                        step_id=tool_step_id,
+                        payload={"tool": tool_name, "reason": decision.reason},
+                    )
+                    return {"result": denied, "message": message}
+                risk = decision.risk
+            else:
+                risk = str(existing["risk"]) if existing is not None else "read"
+
             result = execute_tool(
                 self.service,
                 self.thread_id,
-                params.get("step_id"),
+                tool_step_id,
                 tool_name,
                 args,
+            )
+            self.service.record_tool_result(
+                self.thread_id,
+                tool_call_id,
+                tool_name,
+                args,
+                risk,
+                result,
             )
             message = self.service.append_message(
                 self.thread_id,
                 role="tool",
                 content=tool_result_content(result),
-                tool_call_id=params.get("tool_call_id"),
+                tool_call_id=tool_call_id,
             )
             self.service.append_event(
                 self.thread_id,
                 EventType.TOOL_CALL_RESULT,
                 actor="supervisor",
-                step_id=params.get("step_id"),
+                step_id=tool_step_id,
                 payload={"tool": tool_name, "ok": result.get("ok", True)},
             )
             return {"result": result, "message": message}

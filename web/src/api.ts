@@ -11,6 +11,36 @@ export interface LlmInfo {
   error?: string | null;
 }
 
+export interface Approval {
+  id: string;
+  thread_id: string;
+  thread_title?: string | null;
+  tool_call_id?: string | null;
+  kind: string;
+  request: {
+    tool?: string;
+    args?: Record<string, unknown>;
+    risk?: string;
+    reason?: string;
+  };
+  status: string;
+  created_at: string;
+  decided_by?: string | null;
+  decided_at?: string | null;
+  reason?: string | null;
+}
+
+export interface DecideApprovalResult {
+  approval_id: string;
+  thread_id: string;
+  decision: string;
+  thread_status: string;
+  tool?: string | null;
+  args?: Record<string, unknown> | null;
+  run_state?: string | null;
+  run_error?: string | null;
+}
+
 export interface Health {
   status: string;
   version: string;
@@ -103,6 +133,7 @@ export interface ThreadDetail {
   steps: Step[];
   artifacts: Artifact[];
   messages: Message[];
+  approvals: Approval[];
   run: RunInfo;
 }
 
@@ -193,6 +224,21 @@ export const api = {
   recover: (id: string) =>
     request<{ recovered: string[] }>(`/threads/${id}/recover?force=true`, { method: "POST" }),
   cancel: (id: string) => request<{ status: string }>(`/threads/${id}/cancel`, { method: "POST" }),
+  approvals: (status = "pending", threadId?: string) => {
+    const query = new URLSearchParams({ status });
+    if (threadId) query.set("thread_id", threadId);
+    return request<Approval[]>(`/approvals?${query.toString()}`);
+  },
+  decideApproval: (
+    id: string,
+    decision: "approve" | "reject",
+    reason?: string,
+    autoRun = true,
+  ) =>
+    request<DecideApprovalResult>(`/approvals/${id}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ decision, reason, auto_run: autoRun }),
+    }),
   llm: () => request<LlmInfo>("/llm"),
   providers: () => request<Provider[]>("/llm/providers"),
   models: (provider: string, refresh = false) =>

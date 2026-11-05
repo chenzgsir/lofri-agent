@@ -1,6 +1,7 @@
 import { createApp } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 import App from "./App.vue";
+import Approvals from "./views/Approvals.vue";
 import Dashboard from "./views/Dashboard.vue";
 import Models from "./views/Models.vue";
 import Projects from "./views/Projects.vue";
@@ -14,6 +15,7 @@ const router = createRouter({
     { path: "/", component: Dashboard },
     { path: "/threads", component: Threads },
     { path: "/threads/:id", component: ThreadDetail },
+    { path: "/approvals", component: Approvals },
     { path: "/projects", component: Projects },
     { path: "/models", component: Models },
   ],

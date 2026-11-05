@@ -264,6 +264,8 @@ def run(
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(code=2) from exc
         typer.echo(f"{thread_id}  {status}")
+        if status == "WAITING_APPROVAL":
+            typer.echo("waiting for approval: use `lofri approvals` then `lofri approve <id>`")
 
 
 @app.command()
@@ -509,6 +511,48 @@ def llm_test(
         f"completion={response.usage.completion_tokens} "
         f"latency={response.latency_ms}ms"
     )
+
+
+@app.command()
+def approvals(
+    status: str = typer.Option("pending", "--status", help="pending/approved/rejected"),
+) -> None:
+    """List approvals (default: pending)."""
+    with _service() as service:
+        rows = service.list_approvals(status=status)
+    if not rows:
+        typer.echo("no approvals")
+        return
+    for row in rows:
+        request = json.loads(row["request_json"] or "{}")
+        typer.echo(
+            f"{row['id']}  thread={row['thread_id']}  tool={request.get('tool')}  "
+            f"risk={request.get('risk')}  {row['created_at']}"
+        )
+        typer.echo(f"  args: {json.dumps(request.get('args'), ensure_ascii=False)}")
+        typer.echo(f"  reason: {request.get('reason')}")
+
+
+@app.command()
+def approve(
+    approval_id: str = typer.Argument(..., help="Approval id."),
+    reject: bool = typer.Option(False, "--reject", help="Reject instead of approve."),
+    reason: str = typer.Option("", "--reason", help="Decision reason."),
+) -> None:
+    """Approve or reject a pending tool call."""
+    with _service() as service:
+        try:
+            result = service.decide_approval(
+                approval_id,
+                decision="reject" if reject else "approve",
+                reviewer="cli",
+                reason=reason or None,
+            )
+        except LofriError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+    typer.echo(f"{result['thread_id']}  {result['thread_status']}")
+    typer.echo(f"next: lofri run {result['thread_id']}")
 
 
 @app.command()

@@ -145,6 +145,38 @@ class TestLlmResponse(BaseModel):
     error: str | None = None
 
 
+class ApprovalOut(BaseModel):
+    id: str
+    thread_id: str
+    thread_title: str | None = None
+    tool_call_id: str | None = None
+    kind: str
+    request: dict[str, Any] = Field(default_factory=dict)
+    status: str
+    created_at: str
+    decided_by: str | None = None
+    decided_at: str | None = None
+    reason: str | None = None
+
+
+class DecideApprovalRequest(BaseModel):
+    decision: str = Field(pattern="^(approve|reject)$")
+    reason: str | None = None
+    reviewer: str = "web"
+    auto_run: bool = True
+
+
+class DecideApprovalResponse(BaseModel):
+    approval_id: str
+    thread_id: str
+    decision: str
+    thread_status: str
+    tool: str | None = None
+    args: dict[str, Any] | None = None
+    run_state: str | None = None
+    run_error: str | None = None
+
+
 class HealthOut(BaseModel):
     status: str
     version: str

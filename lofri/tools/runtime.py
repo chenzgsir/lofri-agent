@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,39 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "shell_exec",
+            "description": "Run a shell command in the workspace. Requires approval.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "timeout_s": {"type": "integer", "minimum": 1, "maximum": 300},
+                },
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "git",
+            "description": "Git action: status/diff/log (read) or commit/push (approval).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["status", "diff", "log", "commit", "push"],
+                    },
+                    "message": {"type": "string", "description": "Commit message."},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "finish",
             "description": "Finish the task and report a short summary. Call once at the end.",
             "parameters": {
@@ -99,6 +133,38 @@ def _resolve(workspace: Path, relative: str) -> Path:
     if target != workspace and workspace not in target.parents:
         raise ToolError(f"path escapes workspace: {relative!r}")
     return target
+
+
+def _truncate(text: str, limit: int = 8192) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n…[truncated {len(text) - limit} chars]"
+
+
+def _run(
+    command: str | list[str], workspace: Path, timeout_s: int, *, shell: bool
+) -> dict[str, Any]:
+    try:
+        completed = subprocess.run(
+            command,
+            shell=shell,
+            cwd=str(workspace),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"timeout after {timeout_s}s"}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {
+        "ok": completed.returncode == 0,
+        "returncode": completed.returncode,
+        "stdout": _truncate(completed.stdout or ""),
+        "stderr": _truncate(completed.stderr or ""),
+    }
 
 
 def execute_tool(
@@ -150,6 +216,32 @@ def execute_tool(
             if item.is_file()
         )[:MAX_LIST_ENTRIES]
         return {"ok": True, "path": path, "files": entries}
+
+    if name == "shell_exec":
+        command = str(args.get("command", ""))
+        timeout_s = max(1, min(int(args.get("timeout_s", 60) or 60), 300))
+        return _run(command, workspace, timeout_s, shell=True)
+
+    if name == "git":
+        action = str(args.get("action", "status"))
+        base = ["git", "-C", str(workspace)]
+        if action == "status":
+            return _run(base + ["status", "--short", "--branch"], workspace, 60, shell=False)
+        if action == "diff":
+            return _run(base + ["diff"], workspace, 60, shell=False)
+        if action == "log":
+            return _run(base + ["log", "--oneline", "-n", "10"], workspace, 60, shell=False)
+        if action == "commit":
+            message = str(args.get("message") or "lofri: commit from agent")
+            staged = _run(base + ["add", "-A"], workspace, 60, shell=False)
+            if not staged.get("ok"):
+                return staged
+            result = _run(base + ["commit", "-m", message], workspace, 60, shell=False)
+            result["staged"] = staged
+            return result
+        if action == "push":
+            return _run(base + ["push"], workspace, 120, shell=False)
+        return {"ok": False, "error": f"unsupported git action: {action}"}
 
     if name == "finish":
         return {

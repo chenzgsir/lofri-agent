@@ -2,10 +2,11 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { NButton, NCard, NEmpty, NSpin, NTag } from "naive-ui";
-import { api, type Health, type ThreadSummary } from "../api";
+import { api, type Approval, type Health, type ThreadSummary } from "../api";
 
 const router = useRouter();
 const threads = ref<ThreadSummary[]>([]);
+const approvals = ref<Approval[]>([]);
 const health = ref<Health | null>(null);
 const loading = ref(true);
 const error = ref("");
@@ -22,6 +23,7 @@ const completed = computed(
 const failed = computed(
   () => threads.value.filter((t) => t.status === "FAILED").length,
 );
+const pendingApprovals = computed(() => approvals.value.length);
 const tokens = computed(() =>
   threads.value.reduce((sum, t) => sum + (t.used_tokens || 0), 0),
 );
@@ -33,12 +35,14 @@ async function load() {
   loading.value = true;
   error.value = "";
   try {
-    const [threadList, healthInfo] = await Promise.all([
+    const [threadList, healthInfo, approvalList] = await Promise.all([
       api.threads({ limit: 200 }),
       api.health(),
+      api.approvals("pending"),
     ]);
     threads.value = threadList;
     health.value = healthInfo;
+    approvals.value = approvalList;
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err);
   } finally {
@@ -92,6 +96,18 @@ function fmtTime(value: string) {
         <NCard size="small" :bordered="false" class="stat-card">
           <div class="stat-label">失败</div>
           <div class="stat-value">{{ failed }}</div>
+        </NCard>
+        <NCard
+          size="small"
+          :bordered="false"
+          class="stat-card"
+          style="cursor: pointer"
+          @click="router.push('/approvals')"
+        >
+          <div class="stat-label">待审批</div>
+          <div class="stat-value" :style="pendingApprovals ? 'color:#f0a020' : ''">
+            {{ pendingApprovals }}
+          </div>
         </NCard>
         <NCard size="small" :bordered="false" class="stat-card">
           <div class="stat-label">累计 Tokens</div>

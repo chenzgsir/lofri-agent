@@ -68,3 +68,4 @@
 | 2026-11-05 | M2.5：新增 `anthropic` 官方 SDK；新增厂商/模型注册表（自研，已评估 LiteLLM 不采用）；新增模型发现与缓存 | 用户要求完善 AI 厂商 API 与模型可选项 |
 | 2026-11-05 | M2.6：新增 `opencode-go` 厂商与 DSH 凭据桥（只读 `~/.dsh/.credentials.yaml`，可关闭）；真实模型联调通过 | 本机已有 DeepSeek/OpenCode Go 配置，避免重复配 Key |
 | 2026-11-05 | M4：Web UI 采用 Vue3 + Naive UI + vue-router；API 用 FastAPI + sse-starlette；未引入图表库/状态库 | 复用优先；页面需求简单，避免额外依赖 |
+| 2026-11-05 | M3：审批 Gate/策略/工具审计自研（对照 OPA/dsh Gate）；shell/git 复用系统命令；未引入策略引擎依赖 | 策略与审批需与 Ticket/Step/事件同事务；OPA 会引入独立服务 |

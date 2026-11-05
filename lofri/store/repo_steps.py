@@ -101,3 +101,7 @@ def list_steps(conn: sqlite3.Connection, thread_id: str) -> list[sqlite3.Row]:
             (thread_id,),
         ).fetchall()
     )
+
+
+def get_step(conn: sqlite3.Connection, step_id: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM steps WHERE id = ?", (step_id,)).fetchone()

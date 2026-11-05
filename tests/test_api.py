@@ -158,3 +158,44 @@ def test_errors(api: tuple[TestClient, Settings, ThreadService], tmp_path: Path)
         "/api/v1/projects", json={"name": "demo", "path": str(tmp_path / "other")}
     )
     assert duplicate.status_code == 409
+
+
+def test_approval_endpoints(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    thread_id = _create_thread(client)
+
+    assert service.claim(thread_id, "test-owner")
+    step_id, _attempt = service.begin_step(thread_id, 1, phase="tool")
+    decision = service.evaluate_tool(thread_id, "shell_exec", {"command": "echo hi"})
+    assert decision.kind == "approval"
+    approval_id = service.park_tool_call(
+        thread_id,
+        step_id,
+        "shell_exec",
+        {"command": "echo hi"},
+        "call_test",
+        decision,
+    )
+
+    pending = client.get("/api/v1/approvals").json()
+    assert len(pending) == 1
+    assert pending[0]["request"]["tool"] == "shell_exec"
+    assert pending[0]["thread_title"] == "web task"
+
+    detail = client.get(f"/api/v1/threads/{thread_id}").json()
+    assert detail["status"] == "WAITING_APPROVAL"
+    assert detail["approvals"][0]["status"] == "pending"
+
+    decided = client.post(
+        f"/api/v1/approvals/{approval_id}/decide",
+        json={"decision": "reject", "reason": "not needed", "auto_run": False},
+    )
+    assert decided.status_code == 200, decided.text
+    assert decided.json()["thread_status"] == "PENDING"
+
+    after = client.get(f"/api/v1/threads/{thread_id}").json()
+    assert after["status"] == "PENDING"
+    assert after["approvals"][0]["status"] == "rejected"

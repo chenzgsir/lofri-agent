@@ -34,6 +34,7 @@ _TRANSITIONS: dict[tuple[ThreadStatus, str], ThreadStatus] = {
     (ThreadStatus.RUNNING, "cancel"): ThreadStatus.CANCELLED,
     (ThreadStatus.WAITING_APPROVAL, "approve"): ThreadStatus.RUNNING,
     (ThreadStatus.WAITING_APPROVAL, "reject"): ThreadStatus.RUNNING,
+    (ThreadStatus.WAITING_APPROVAL, "requeue"): ThreadStatus.PENDING,
     (ThreadStatus.WAITING_APPROVAL, "cancel"): ThreadStatus.CANCELLED,
     (ThreadStatus.WAITING_INPUT, "user_message"): ThreadStatus.RUNNING,
     (ThreadStatus.WAITING_INPUT, "cancel"): ThreadStatus.CANCELLED,

@@ -58,3 +58,11 @@ class WorkerTimeout(WorkerError):
 class LeaseLost(WorkerError):
     """The supervisor no longer owns the thread lease."""
 
+
+class WorkerParked(WorkerError):
+    """Worker stopped because a risky tool call needs a human decision."""
+
+    def __init__(self, approval_id: str) -> None:
+        super().__init__(f"worker parked for approval {approval_id}")
+        self.approval_id = approval_id
+

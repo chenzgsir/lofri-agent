@@ -26,7 +26,7 @@ from lofri.store import (
     repo_webhooks,
 )
 from lofri.store.db import Database
-from lofri.timeutil import to_iso, utcnow
+from lofri.timeutil import to_iso, utcnow, utcnow_iso
 
 
 class ThreadService:
@@ -447,6 +447,74 @@ class ThreadService:
         cutoff = to_iso(utcnow() - timedelta(days=max(days, 0)))
         with self.db.transaction() as conn:
             return repo_webhooks.prune(conn, cutoff)
+
+    def export_thread_snapshot(self, thread_id: str) -> dict[str, Any]:
+        thread = self.get_thread(thread_id)
+        if thread is None:
+            raise NotFoundError(f"thread not found: {thread_id}")
+        events = [
+            {
+                "id": event.id,
+                "seq": event.seq,
+                "type": event.type,
+                "actor": event.actor,
+                "step_id": event.step_id,
+                "payload": event.payload,
+                "schema_v": event.schema_v,
+                "created_at": event.created_at,
+            }
+            for event in self.list_events(thread_id, after_seq=0, limit=100000)
+        ]
+        steps = []
+        for step in repo_steps.list_steps(self.db.conn, thread_id):
+            item = dict(step)
+            raw = item.pop("output_json", None)
+            if raw:
+                try:
+                    item["output"] = json.loads(raw)
+                except json.JSONDecodeError:
+                    item["output"] = raw
+            steps.append(item)
+        tool_calls = []
+        for row in repo_tool_calls.list_for_thread(self.db.conn, thread_id):
+            item = dict(row)
+            for key in ("args_json", "result_json"):
+                raw = item.pop(key, None)
+                if raw:
+                    try:
+                        item[key.removesuffix("_json")] = json.loads(raw)
+                    except json.JSONDecodeError:
+                        item[key.removesuffix("_json")] = raw
+            tool_calls.append(item)
+        artifacts = [dict(row) for row in repo_artifacts.list_artifacts(self.db.conn, thread_id)]
+        approvals = []
+        for row in repo_approvals.list_approvals(self.db.conn, thread_id=thread_id):
+            item = dict(row)
+            raw = item.pop("request_json", None)
+            if raw:
+                try:
+                    item["request"] = json.loads(raw)
+                except json.JSONDecodeError:
+                    item["request"] = raw
+            approvals.append(item)
+        thread_data = dict(thread)
+        raw_input = thread_data.pop("input_json", None)
+        if raw_input:
+            try:
+                thread_data["input"] = json.loads(raw_input)
+            except json.JSONDecodeError:
+                thread_data["input"] = raw_input
+        return {
+            "schema_version": 1,
+            "exported_at": utcnow_iso(),
+            "thread": thread_data,
+            "events": events,
+            "steps": steps,
+            "tool_calls": tool_calls,
+            "artifacts": artifacts,
+            "approvals": approvals,
+            "messages": self.list_messages(thread_id),
+        }
 
     def get_tool_call(self, tool_call_id: str | None) -> sqlite3.Row | None:
         if not tool_call_id:

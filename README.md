@@ -2,8 +2,8 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5 + M7 + M8 + M9（v0.2）+ M9b（v0.3 基础）**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、PR 预评审（GitHub Review）、MCP Client（stdio）、GitHub Webhook、自检/验收、**Issue→PR + worktree 隔离 + GitHub 开 PR**。
-> 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 验收：[docs/acceptance.md](./docs/acceptance.md) ｜ Issue→PR：[docs/issue-to-pr.md](./docs/issue-to-pr.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ MCP：[docs/mcp.md](./docs/mcp.md) ｜ Webhook：[docs/webhooks.md](./docs/webhooks.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
+> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5 + M7 + M8 + M9（v0.2）+ M9b/M10/M11 基础**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、PR 预评审（GitHub Review）、MCP Client（stdio）、GitHub Webhook、自检/验收、Issue→PR + worktree 隔离、审计导出/备份、离线交付脚本。
+> 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 验收：[docs/acceptance.md](./docs/acceptance.md) ｜ Issue→PR：[docs/issue-to-pr.md](./docs/issue-to-pr.md) ｜ 审计：[docs/audit.md](./docs/audit.md) ｜ 离线：[docs/offline.md](./docs/offline.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ MCP：[docs/mcp.md](./docs/mcp.md) ｜ Webhook：[docs/webhooks.md](./docs/webhooks.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
 
@@ -164,6 +164,8 @@ export LOFRI_LLM_MODEL=my-model
 | `lofri worktree create --project P --branch B [--name N]` | 创建隔离 worktree 并注册项目 |
 | `lofri implement --project P --issue-file issue.md` | 创建 Issue→PR 实现任务 |
 | `lofri github create-pr --repo O/R --head B --base main --title T [--post]` | 预览/创建 GitHub PR |
+| `lofri audit export -o audit.jsonl [--thread]` | 导出线程现场（审计/回放） |
+| `lofri backup -o backup.db --force` | SQLite 一致性备份 |
 | `lofri run <thread-id> [--max-steps N] [--crash-after N]` | LLM Agent 循环；`--crash-after` 让 Worker 真实硬退出；`--fake` 回退 3 步假 Worker |
 | `lofri approvals [--status pending]` | 查看待审批/历史审批 |
 | `lofri approve <approval-id> [--reject] [--reason]` | 批准或拒绝高风险工具调用 |

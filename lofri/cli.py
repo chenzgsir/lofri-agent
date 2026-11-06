@@ -48,6 +48,8 @@ webhook_app = typer.Typer(help="Webhook operations.")
 app.add_typer(webhook_app, name="webhook")
 worktree_app = typer.Typer(help="Git worktree isolation.")
 app.add_typer(worktree_app, name="worktree")
+audit_app = typer.Typer(help="Audit / evidence export.")
+app.add_typer(audit_app, name="audit")
 llm_app = typer.Typer(help="LLM configuration and connectivity.")
 app.add_typer(llm_app, name="llm")
 
@@ -848,6 +850,52 @@ def worktree_create(
             new_id = service.create_project(project_name, worktree)
             typer.echo(f"{new_id}  {project_name}")
             typer.echo(f"next: lofri implement --project {project_name} --issue-file issue.md")
+
+
+@audit_app.command("export")
+def audit_export(
+    output: Path = typer.Option(..., "--output", "-o", help="JSONL output path."),
+    thread: str | None = typer.Option(None, "--thread", help="Only export one thread."),
+) -> None:
+    """Export thread snapshots (thread/events/steps/tool_calls/approvals)."""
+    with _service() as service:
+        ids = (
+            [thread]
+            if thread
+            else [str(row["id"]) for row in service.list_threads(limit=100000)]
+        )
+        output = output.expanduser()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("w", encoding="utf-8") as handle:
+            for thread_id in ids:
+                handle.write(
+                    json.dumps(
+                        service.export_thread_snapshot(thread_id), ensure_ascii=False
+                    )
+                    + "\n"
+                )
+    typer.echo(f"exported {len(ids)} thread(s) -> {output}")
+
+
+@app.command()
+def backup(
+    output: Path = typer.Option(..., "--output", "-o", help="SQLite backup path."),
+    force: bool = typer.Option(False, "--force", help="Overwrite existing file."),
+) -> None:
+    """Create a consistent SQLite backup with VACUUM INTO."""
+    with _service() as service:
+        target = output.expanduser()
+        if target.exists():
+            if not force:
+                typer.echo(f"refusing to overwrite: {target}", err=True)
+                raise typer.Exit(code=2)
+            target.unlink()
+        try:
+            service.db.backup_to(target)
+        except OSError as exc:
+            typer.echo(f"backup failed: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+    typer.echo(f"backup -> {target}")
 
 
 @app.command()

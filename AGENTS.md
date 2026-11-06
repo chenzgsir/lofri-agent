@@ -44,6 +44,8 @@ uv run lofri project set demo --github-repo owner/name
 uv run lofri project set demo --github-repo owner/name --github-auto-fetch
 uv run lofri worktree create --project lofri --branch issue/xxx --name lofri-issue-xxx
 uv run lofri implement --project lofri-issue-xxx --issue-file issue.md
+uv run lofri audit export -o audit.jsonl
+uv run lofri backup -o lofri-backup.db --force
 ```
 
 ## 目录约定

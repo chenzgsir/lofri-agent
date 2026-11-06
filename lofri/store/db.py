@@ -75,6 +75,15 @@ class Database:
         rows = self.read_all("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
         return [row["name"] for row in rows]
 
+    def backup_to(self, target: str | Path) -> Path:
+        target = Path(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            raise FileExistsError(f"backup target already exists: {target}")
+        with self._lock:
+            self._conn.execute("VACUUM INTO ?", (str(target),))
+        return target
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

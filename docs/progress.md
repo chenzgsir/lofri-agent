@@ -1,6 +1,39 @@
-# 开发进度
+﻿# 开发进度
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
+
+## 2026-11-06 · M10/M11 审计、备份、CI 与离线交付基础
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| 审计导出 | `lofri audit export -o audit.jsonl [--thread]`：thread/events/steps/tool_calls/approvals/artifacts/messages | `thread_service.export_thread_snapshot`、`cli.py` |
+| 备份 | `lofri backup -o file.db --force`：SQLite `VACUUM INTO` 一致性快照 | `Database.backup_to`、`cli.py` |
+| 离线交付 | `scripts/offline_build.ps1` + [docs/offline.md](./offline.md)：wheel + 前端 dist + 依赖 wheels | `scripts/`、`docs/offline.md` |
+| 审计文档 | [docs/audit.md](./audit.md)：导出字段、备份/恢复步骤 | — |
+| CI | 现有 Python CI（Ubuntu/Windows）；frontend+selfcheck job 待 Token 增加 workflow 权限后补 | `.github/workflows/ci.yml` |
+
+**验证**
+
+- `uv build` 成功生成 sdist/wheel（本地）。
+- 本地 `.ui-home` 实跑：`audit export` 导出 13 个线程；`backup` 生成 589KB DB。
+- 测试新增 snapshot/backup；全量 **116 passed**，ruff/mypy 全绿。
+- CI 未在 GitHub Actions 上实际跑过（尚未 push 触发验证）。
+
+**边界**
+
+1. wheel 未内嵌前端；离线运行用 `LOFRI_WEB_DIST` 指向 `web-dist`。
+2. 无 Docker 镜像导出脚本；无签名/校验和。
+3. 备份恢复需停服务手工替换 DB；无自动降级。
+4. 黄金任务集/评测门禁（M10-01）仍是 pytest + selfcheck，不是模型质量评测。
+
+**下一步**
+
+- M10-01：黄金任务集 + CI 回放/成功率/成本门禁。
+- 首次真实 Dogfood：用 Lofri 在 worktree 实现一个真实 Issue，产出可评审 PR。
+
+---
 
 ## 2026-11-06 · M9b Issue→PR 自举基础（v0.3）
 

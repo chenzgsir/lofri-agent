@@ -855,13 +855,13 @@ def worktree_create(
 
 @audit_app.command("export")
 def audit_export(
-    output: Path = typer.Option(..., "--output", "-o", help="JSONL output path."),
+    output: Path = typer.Option(..., "--output", "-o", help="Audit output path."),
     thread: str | None = typer.Option(None, "--thread", help="Only export one thread."),
-    format: str = typer.Option("jsonl", "--format", help="jsonl or csv"),
+    output_format: str = typer.Option("jsonl", "--format", help="jsonl or csv"),
 ) -> None:
-    """Export thread snapshots (thread/events/steps/tool_calls/approvals)."""
-    if format not in {"jsonl", "csv"}:
-        typer.echo(f"error: unknown format: {format}", err=True)
+    """Export audit data: JSONL (full snapshots) or CSV (per-thread summary)."""
+    if output_format not in {"jsonl", "csv"}:
+        typer.echo(f"error: unknown format: {output_format}", err=True)
         raise typer.Exit(code=2)
     with _service() as service:
         ids = (
@@ -871,7 +871,7 @@ def audit_export(
         )
         output = output.expanduser()
         output.parent.mkdir(parents=True, exist_ok=True)
-        if format == "csv":
+        if output_format == "csv":
             with output.open("w", encoding="utf-8", newline="") as handle:
                 writer = csv.writer(handle)
                 writer.writerow(_AUDIT_CSV_HEADER)
@@ -880,20 +880,20 @@ def audit_export(
                     row = snapshot["thread"]
                     writer.writerow(
                         [
-                            _snapshot_field(row, "id"),
-                            _snapshot_field(row, "project_id"),
-                            _snapshot_field(row, "project_name"),
-                            _snapshot_field(row, "title"),
-                            _snapshot_field(row, "status"),
-                            _snapshot_field(row, "attempt"),
-                            _snapshot_field(row, "created_at"),
-                            _snapshot_field(row, "ended_at"),
-                            _snapshot_field(row, "used_tokens"),
-                            _snapshot_field(row, "used_usd"),
-                            len(snapshot.get("events") or []),
-                            len(snapshot.get("tool_calls") or []),
-                            len(snapshot.get("artifacts") or []),
-                            len(snapshot.get("approvals") or []),
+                            _csv_safe(row["id"]),
+                            _csv_safe(row["project_id"]),
+                            _csv_safe(row["project_name"]),
+                            _csv_safe(row["title"]),
+                            _csv_safe(row["status"]),
+                            row["attempt"],
+                            _csv_safe(row["created_at"]),
+                            _csv_safe(row["ended_at"]),
+                            row["used_tokens"],
+                            row["used_usd"],
+                            len(snapshot["events"]),
+                            len(snapshot["tool_calls"]),
+                            len(snapshot["artifacts"]),
+                            len(snapshot["approvals"]),
                         ]
                     )
         else:
@@ -1057,8 +1057,10 @@ _AUDIT_CSV_HEADER = [
 ]
 
 
-def _snapshot_field(row: dict, key: str) -> object:
-    return row.get(key)
+def _csv_safe(value: object) -> object:
+    if isinstance(value, str) and value[:1] in {"=", "+", "-", "@", "\t", "\r"}:
+        return "'" + value
+    return value
 
 
 if __name__ == "__main__":

@@ -46,14 +46,45 @@ def test_audit_export_csv(
     monkeypatch.setenv("LOFRI_HOME", str(settings.home))
     monkeypatch.setenv("LOFRI_DB_NAME", settings.db_name)
     service.ensure_project("csv", tmp_path / "csv-workspace")
-    thread_id = service.create_thread(project_name="csv", title="csv", goal="inspect")
+    thread_id = service.create_thread(
+        project_name="csv", title="=SUM(A1)", goal="inspect"
+    )
     output = tmp_path / "audit.csv"
     result = CliRunner().invoke(
         cli_app, ["audit", "export", "-o", str(output), "--format", "csv"]
     )
     assert result.exit_code == 0, result.output
+
+    with output.open(encoding="utf-8", newline="") as handle:
+        header = next(csv.reader(handle))
+    assert header == [
+        "thread_id",
+        "project_id",
+        "project_name",
+        "title",
+        "status",
+        "attempt",
+        "created_at",
+        "ended_at",
+        "used_tokens",
+        "used_usd",
+        "event_count",
+        "tool_call_count",
+        "artifact_count",
+        "approval_count",
+    ]
     with output.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
-    assert rows
+    assert len(rows) == 1
     assert rows[0]["thread_id"] == thread_id
     assert rows[0]["status"] == "PENDING"
+    assert rows[0]["title"] == "'=SUM(A1)"
+    assert int(rows[0]["event_count"]) >= 1
+    assert int(rows[0]["tool_call_count"]) == 0
+    assert int(rows[0]["artifact_count"]) == 0
+    assert int(rows[0]["approval_count"]) == 0
+
+    bad = CliRunner().invoke(
+        cli_app, ["audit", "export", "-o", str(output), "--format", "xml"]
+    )
+    assert bad.exit_code == 2

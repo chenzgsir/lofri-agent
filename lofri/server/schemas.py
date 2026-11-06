@@ -22,6 +22,7 @@ class ProjectOut(BaseModel):
     thread_count: int = 0
     sandbox: str = "auto"
     trust_level: str = "dev"
+    github_repo: str | None = None
 
 
 class CreateThreadRequest(BaseModel):

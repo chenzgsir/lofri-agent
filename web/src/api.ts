@@ -101,6 +101,7 @@ export interface Project {
   thread_count: number;
   sandbox: string;
   trust_level: string;
+  github_repo?: string | null;
 }
 
 export interface ThreadSummary {

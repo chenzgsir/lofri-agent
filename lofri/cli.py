@@ -168,6 +168,9 @@ def project_set(
         None, "--trust", help="dev|trusted|untrusted (default: dev)."
     ),
     image: str | None = typer.Option(None, "--image", help="Docker image for the docker backend."),
+    github_repo: str | None = typer.Option(
+        None, "--github-repo", help="GitHub repo owner/name for webhook review mapping."
+    ),
 ) -> None:
     """Set project sandbox/trust policy."""
     updates: dict[str, object] = {}
@@ -183,6 +186,8 @@ def project_set(
         updates["trust_level"] = trust
     if image is not None:
         updates["sandbox_image"] = image
+    if github_repo is not None:
+        updates["github_repo"] = github_repo
     if not updates:
         typer.echo("nothing to update")
         return

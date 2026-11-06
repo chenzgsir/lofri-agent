@@ -405,6 +405,16 @@ class ThreadService:
             repo_projects.update_policy(conn, project_name, json.dumps(policy, ensure_ascii=False))
             return policy
 
+    def find_project_by_github_repo(self, repo: str) -> sqlite3.Row | None:
+        for project in self.list_projects():
+            try:
+                policy = json.loads(project["policy_json"] or "{}")
+            except json.JSONDecodeError:
+                continue
+            if isinstance(policy, dict) and policy.get("github_repo") == repo:
+                return project
+        return None
+
     def get_tool_call(self, tool_call_id: str | None) -> sqlite3.Row | None:
         if not tool_call_id:
             return None

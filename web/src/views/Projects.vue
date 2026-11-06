@@ -41,6 +41,11 @@ const columns = [
     width: 110,
     render: (row: Project) => row.trust_level,
   },
+  {
+    title: "GitHub",
+    key: "github_repo",
+    render: (row: Project) => row.github_repo || "—",
+  },
 ];
 
 onMounted(load);

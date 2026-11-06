@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import time
 from pathlib import Path
 
@@ -262,3 +265,61 @@ def test_approval_endpoints(
     after = client.get(f"/api/v1/threads/{thread_id}").json()
     assert after["status"] == "PENDING"
     assert after["approvals"][0]["status"] == "rejected"
+
+
+def test_github_webhook(
+    api: tuple[TestClient, Settings, ThreadService],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    service.update_project_policy("demo", {"github_repo": "owner/repo"})
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "webhook-secret")
+    payload = {
+        "action": "opened",
+        "number": 5,
+        "pull_request": {
+            "number": 5,
+            "title": "Add feature",
+            "base": {"ref": "main"},
+            "head": {"ref": "feature"},
+        },
+        "repository": {"full_name": "owner/repo"},
+    }
+    body = json.dumps(payload).encode("utf-8")
+    signature = "sha256=" + hmac.new(b"webhook-secret", body, hashlib.sha256).hexdigest()
+    headers = {
+        "x-github-event": "pull_request",
+        "x-github-delivery": "delivery-1",
+        "x-hub-signature-256": signature,
+    }
+    response = client.post("/api/v1/webhooks/github", content=body, headers=headers)
+    assert response.status_code == 202, response.text
+    result = response.json()
+    assert result["ok"] is True
+    assert result["pr"] == 5
+    thread_id = result["thread_id"]
+    detail = client.get(f"/api/v1/threads/{thread_id}").json()
+    assert detail["title"] == "PR review: owner/repo#5"
+    for _ in range(50):
+        status = client.get(f"/api/v1/threads/{thread_id}").json()["status"]
+        if status in {"COMPLETED", "FAILED", "CANCELLED"}:
+            break
+        time.sleep(0.1)
+
+    duplicate = client.post("/api/v1/webhooks/github", content=body, headers=headers)
+    assert duplicate.status_code == 202
+    assert duplicate.json()["ignored"] == "duplicate delivery"
+    assert len(client.get("/api/v1/threads").json()) == 1
+
+    bad = client.post(
+        "/api/v1/webhooks/github",
+        content=body,
+        headers={**headers, "x-hub-signature-256": "sha256=bad"},
+    )
+    assert bad.status_code == 401
+
+    monkeypatch.delenv("GITHUB_WEBHOOK_SECRET")
+    missing = client.post("/api/v1/webhooks/github", content=body, headers=headers)
+    assert missing.status_code == 503

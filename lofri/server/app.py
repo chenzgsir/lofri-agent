@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import os
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -115,14 +118,19 @@ def _project_names(service: ThreadService) -> dict[str, str]:
     return {str(project["id"]): str(project["name"]) for project in service.list_projects()}
 
 
-def _project_policy_out(project: Any) -> tuple[str, str]:
+def _project_policy_out(project: Any) -> tuple[str, str, str | None]:
     try:
         policy = json.loads(project["policy_json"] or "{}")
     except json.JSONDecodeError:
         policy = {}
     if not isinstance(policy, dict):
         policy = {}
-    return str(policy.get("sandbox", "auto")), str(policy.get("trust_level", "dev"))
+    repo = policy.get("github_repo")
+    return (
+        str(policy.get("sandbox", "auto")),
+        str(policy.get("trust_level", "dev")),
+        str(repo) if repo else None,
+    )
 
 
 def _thread_summary(row: Any, project_names: dict[str, str]) -> ThreadSummary:
@@ -191,6 +199,7 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.service = thread_service
     app.state.run_manager = run_manager
+    app.state.webhook_deliveries = deque(maxlen=1000)
 
     app.add_middleware(
         CORSMiddleware,
@@ -223,7 +232,7 @@ def create_app(
         projects = []
         for project in thread_service.list_projects():
             pid = str(project["id"])
-            sandbox_name, trust_level = _project_policy_out(project)
+            sandbox_name, trust_level, github_repo = _project_policy_out(project)
             projects.append(
                 ProjectOut(
                     id=pid,
@@ -234,6 +243,7 @@ def create_app(
                     thread_count=counts.get(pid, 0),
                     sandbox=sandbox_name,
                     trust_level=trust_level,
+                    github_repo=github_repo,
                 )
             )
         del names
@@ -250,7 +260,7 @@ def create_app(
         project = thread_service.get_project_by_name(payload.name)
         if project is None:  # pragma: no cover - defensive
             raise HTTPException(status_code=500, detail="project vanished")
-        sandbox_name, trust_level = _project_policy_out(project)
+        sandbox_name, trust_level, github_repo = _project_policy_out(project)
         return ProjectOut(
             id=str(project["id"]),
             name=str(project["name"]),
@@ -260,6 +270,7 @@ def create_app(
             thread_count=0,
             sandbox=sandbox_name,
             trust_level=trust_level,
+            github_repo=github_repo,
         )
 
     @api.get("/artifacts/{artifact_id}")
@@ -331,6 +342,77 @@ def create_app(
             run_state=run_state,
             run_error=run_error,
         )
+
+    # ------------------------------------------------------------------ webhook
+    @api.post("/webhooks/github", status_code=202)
+    async def github_webhook(request: Request) -> dict[str, Any]:
+        secret = os.environ.get("GITHUB_WEBHOOK_SECRET", "")
+        if not secret:
+            raise HTTPException(status_code=503, detail="GITHUB_WEBHOOK_SECRET is not configured")
+        body = await request.body()
+        signature = request.headers.get("x-hub-signature-256", "")
+        expected = "sha256=" + hmac.new(
+            secret.encode("utf-8"), body, hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(signature, expected):
+            raise HTTPException(status_code=401, detail="invalid webhook signature")
+
+        event = request.headers.get("x-github-event", "")
+        if event == "ping":
+            return {"ok": True, "pong": True}
+        if event != "pull_request":
+            return {"ok": True, "ignored": f"event:{event}"}
+
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail="invalid JSON") from exc
+        action = payload.get("action")
+        if action not in {"opened", "synchronize", "reopened"}:
+            return {"ok": True, "ignored": f"action:{action}"}
+
+        delivery = request.headers.get("x-github-delivery", "")
+        if delivery:
+            deliveries: deque[str] = app.state.webhook_deliveries
+            if delivery in deliveries:
+                return {"ok": True, "ignored": "duplicate delivery"}
+            deliveries.append(delivery)
+
+        pull = payload.get("pull_request") or {}
+        repository = payload.get("repository") or {}
+        repo = str(repository.get("full_name", ""))
+        base = str((pull.get("base") or {}).get("ref", ""))
+        head = str((pull.get("head") or {}).get("ref", ""))
+        number = pull.get("number")
+        if not repo or not base or not head or not isinstance(number, int):
+            raise HTTPException(status_code=400, detail="incomplete pull_request payload")
+        project = thread_service.find_project_by_github_repo(repo)
+        if project is None:
+            return {"ok": True, "ignored": "no project mapped to repo", "repo": repo}
+
+        try:
+            thread_id = create_review_thread(
+                thread_service,
+                project=str(project["name"]),
+                base=base,
+                head=head,
+                focus=f"GitHub PR #{number}: {pull.get('title', '')}",
+                title=f"PR review: {repo}#{number}",
+            )
+            record = run_manager.start(
+                thread_id, RunRequest(mode="agent", max_steps=32)
+            )
+        except LofriError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "thread_id": thread_id,
+            "run_state": record.state,
+            "repo": repo,
+            "pr": number,
+            "base": base,
+            "head": head,
+        }
 
     # ------------------------------------------------------------------ github
     @api.post("/github/review", response_model=GitHubReviewResponse)

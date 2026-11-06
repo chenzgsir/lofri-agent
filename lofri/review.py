@@ -42,10 +42,11 @@ def create_review_thread(
     head: str = "HEAD",
     focus: str = "",
     priority: int = 1,
+    title: str | None = None,
 ) -> str:
     return service.create_thread(
         project_name=project,
-        title=f"PR review: {base}...{head}",
+        title=title or f"PR review: {base}...{head}",
         goal=build_review_goal(base, head, project=project, focus=focus),
         priority=priority,
     )

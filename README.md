@@ -2,8 +2,8 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5 + M7**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、PR 预评审（GitHub Review）、**MCP Client（stdio）**。
-> 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ MCP：[docs/mcp.md](./docs/mcp.md) ｜ LLM 厂商：[docs/llm-providers.md](./docs/llm-providers.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
+> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5 + M7 + M8**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、PR 预评审（GitHub Review）、MCP Client（stdio）、**GitHub Webhook 自动预评审**。
+> 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ MCP：[docs/mcp.md](./docs/mcp.md) ｜ Webhook：[docs/webhooks.md](./docs/webhooks.md) ｜ LLM 厂商：[docs/llm-providers.md](./docs/llm-providers.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
 
@@ -102,6 +102,18 @@ uv run lofri mcp --discover   # 拉起 server 并列出工具
 ```
 
 详见 [docs/mcp.md](./docs/mcp.md)。MCP server 的 `command` 属于本地代码执行，只使用可信配置。
+
+## GitHub Webhook
+
+PR opened/synchronize/reopened 自动创建评审任务：
+
+```bash
+uv run lofri project set myrepo --github-repo owner/repo
+export GITHUB_WEBHOOK_SECRET=随机长字符串   # PowerShell: $env:...
+uv run lofri web
+```
+
+GitHub Webhook URL：`https://<公网地址>/api/v1/webhooks/github`，事件选 **Pull requests**。签名缺失/错误会被拒绝（fail-closed）；同 delivery 去重；本地 workspace 需先同步 base/head 分支。详见 [docs/webhooks.md](./docs/webhooks.md)。
 
 ## 支持的 LLM 厂商
 

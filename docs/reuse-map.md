@@ -73,3 +73,4 @@
 | 2026-11-06 | M5：PR 预评审复用系统 git CLI + 现有 Agent 循环/审批/沙箱，不引入 review 框架或 GitHub SDK | 场景先用本地 diff 验证；GitHub Review API 用标准库 urllib 直连 |
 | 2026-11-06 | M5.1：GitHub Review 发布不引入 PyGithub/octokit，复用标准库 urllib + 结构化 review.json | 只有两个端点（reviews/POST），依赖越少越好；token 只在父进程 |
 | 2026-11-06 | M7：MCP Client 复用官方 `mcp` Python SDK 2.x（ClientSession + stdio_client），不自写 JSON-RPC | 协议/版本协商交给 SDK；Lofri 只做配置、命名、审批与审计 |
+| 2026-11-06 | M8：GitHub Webhook 用标准库 hmac/hashlib 验签，不引入 webhook 框架 | 单一端点；签名与去重逻辑很短，框架反而增加依赖 |

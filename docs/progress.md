@@ -2,6 +2,41 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-06 · M8 GitHub Webhook 自动预评审
+
+**目标**：PR 事件自动触发评审，不依赖人工点“预评审”。
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| Webhook | `POST /api/v1/webhooks/github`：HMAC-SHA256 校验、`pull_request` opened/synchronize/reopened、ping、无 secret 503 | `lofri/server/app.py` |
+| 项目映射 | 项目 policy `github_repo`；`lofri project set <name> --github-repo owner/repo` | `thread_service.py`、`cli.py` |
+| 自动任务 | 按 payload 的 base/head 创建 review Thread，`RunManager` 以 `max_steps=32` 自动运行 | `app.py`、`review.py` |
+| 去重 | `X-GitHub-Delivery` 内存最近 1000 条，重复返回 ignored | `app.py` |
+| 文档 | [docs/webhooks.md](./webhooks.md) | — |
+| UI | 项目表展示 GitHub 仓库映射 | `Projects.vue` |
+
+**验证**
+
+- `tests/test_api.py::test_github_webhook`：正确签名创建 thread、重复 delivery 忽略、错误签名 401、缺 secret 503；全量 **105 passed**，ruff/mypy 全绿。
+- 本地服务实测：签名 `ping` → `202 {"ok":true,"pong":true}`；错误签名 → `401`；项目列表返回 `github_repo` 字段。
+- 未对真实 GitHub Webhook 做公网回调测试（本机无公网地址）；使用本地签名请求覆盖协议路径。
+
+**边界**
+
+1. Webhook 不拉代码：workspace 必须已同步 base/head 分支（需 CI/定时 `git fetch`）。
+2. 去重只在单进程内存；重启/多进程可能重复创建。后续加 `webhook_deliveries` 表。
+3. 只处理 pull_request 三种 action；不做 GitHub App 权限安装。
+4. 自动运行使用服务端 LLM 配置；没有按项目覆盖模型。
+
+**下一步**
+
+- v0.2 验收：补 `webhook_deliveries` 持久化、自动 fetch PR 分支、演示脚本与验收清单。
+- 或进入 v0.3：Issue→PR 自举、上下文压缩、多 Agent。
+
+---
+
 ## 2026-11-06 · M7 MCP Client（stdio）完成
 
 **目标**：按 v0.2 计划接入外部 MCP Server，工具权限/审批/审计与内置工具一致。

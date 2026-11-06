@@ -129,6 +129,13 @@ class RunManager:
         previous = self._runs.get(thread_id)
         if previous is None:
             return self.start(thread_id, RunRequest())
+        # The approval can be decided the instant the worker parks, before the
+        # old run thread has marked itself waiting_approval. Let it settle.
+        deadline = time.monotonic() + 5.0
+        while previous.state == "running" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if previous.state == "running":
+            raise ConflictError("previous run is still stopping; retry approval resume")
         return self.start(
             thread_id,
             RunRequest(

@@ -2,7 +2,7 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
-## 2026-11-06 · M10 黄金任务集 + 首次 Dogfood（PR #2）
+## 2026-11-06 · M10 黄金任务集 + Dogfood PR #2/#3
 
 **目标**：把"可评测"和"能用自己改自己"变成可执行证据。
 
@@ -14,25 +14,27 @@
 | 上下文裁剪 | 120k 字符预算；工具输出 8k 截断；保留首条 user + 最近消息；`context.compacted` 事件 | `lofri/context.py`、`supervisor.py` |
 | 大文件编辑 | `fs_read` 支持 `offset/limit`；新增 `fs_search`、`fs_edit`（精确唯一替换）；系统提示要求用文件工具编辑 | `tools/runtime.py`、`policy.py`、`supervisor.py` |
 | 环境隔离 | local shell 剥离 `VIRTUAL_ENV/PYTHONPATH/PYTHONHOME`，避免 worktree 测试串味 | `sandbox/backends.py` |
-| 自举验证 | worktree + Issue 任务 + 人工门；Lofri 产出 CLI 改动，人工补测试后开 PR | [PR #2](https://github.com/chenzgsir/lofri-agent/pull/2) |
+| 自举验证 | worktree + Issue 任务 + 人工门；Lofri 产出 CLI 改动/测试，人工核查后开 PR | [PR #2](https://github.com/chenzgsir/lofri-agent/pull/2)、[PR #3](https://github.com/chenzgsir/lofri-agent/pull/3) |
+| 审批续跑修复 | 审批刚创建就被 API 批准时，旧 run 可能仍标记 running；resume 等待状态落定，避免 409 后线程停在 PENDING | `server/runs.py` |
 
 **验证**
 
 - `lofri eval`：4/4 PASS（本地约 2.5s）。
 - 全量 **123 passed**；ruff/mypy 全绿。
-- Dogfood 记录：5 次尝试（前 4 次失败：环境串味、上下文膨胀、文件读取/编辑能力不足）；第 5 次产出正确的 `selfcheck --json` CLI 改动，人工补测试后 PR #2 open。
-- 修复来自 dogfood 的真实问题：349k tokens 上下文膨胀（现裁剪）、worktree 主 venv 污染、`fs_read` 截断后无法安全编辑大文件。
+- Dogfood 记录：PR #2（Lofri 产出 `selfcheck --json` CLI 改动，人工补测试）、PR #3（Lofri 产出 context trim 回归测试）；两次均 open 待审。
+- 修复来自 dogfood 的真实问题：349k tokens 上下文膨胀（现裁剪）、worktree 主 venv 污染、`fs_read` 截断后无法安全编辑大文件、审批自动续跑竞态。
+- 全量 **123 passed**；ruff/mypy 全绿。
 
 **边界**
 
-1. PR #2 仍 open，未合并；Dogfood 尚未达到"全自动产出 PR"（测试补写由人工完成）。
+1. PR #2/#3 仍 open，未合并；Dogfood 尚未达到"全自动产出 PR"（测试补写/PR 创建由人工完成）。
 2. 黄金任务集是运行时回归，不是模型质量评测；未接入 CI（workflow 权限待加）。
 3. 上下文裁剪是"丢旧消息"而非摘要；超长任务仍可能重复读取。
 4. 离线安装只提供脚本/文档，未在断网机器实测。
 
 **下一步**
 
-- 评审/合并 PR #2，然后用 Lofri 对 PR #2 做一次自动 review，形成完整 dogfood 闭环。
+- 评审/合并 PR #2/#3，然后用 Lofri 对 PR 做一次自动 review，形成完整 dogfood 闭环。
 - M11：安全验证清单、离线安装实测、CI workflow 权限补齐。
 
 ---

@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-from lofri.context import trim_messages
+from lofri.context import MIN_TAIL_MESSAGES, trim_messages
 from lofri.sandbox import LocalSandbox
 
 
@@ -43,7 +43,14 @@ def test_trim_keeps_recent_tool_message() -> None:
     messages = [{"role": "user", "content": "goal"}]
     for index in range(20):
         messages.append({"role": "tool", "content": f"tool-{index}-" + "x" * 5000})
-    trimmed, changed = trim_messages(messages, max_chars=20_000)
+    original_last = messages[-1]["content"]
+    trimmed, changed = trim_messages(messages, max_chars=40_000)
     assert changed is True
+    assert len(trimmed) - 1 >= MIN_TAIL_MESSAGES
     assert trimmed[0]["content"] == "goal"
-    assert trimmed[-1]["content"].startswith("tool-19-")
+    assert trimmed[-1]["content"] == original_last
+    assert any(
+        item["content"].startswith("tool-13-") for item in trimmed[1:]
+    )
+    assert all("tool-12" not in item["content"] for item in trimmed[1:])
+    assert messages[-1]["content"] == original_last

@@ -2,8 +2,8 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M4**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、**审批 Gate（shell/git 高风险操作暂停/批准/拒绝）**、Web UI（仪表盘/任务/审批/项目/模型）。
-> 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ LLM 厂商：[docs/llm-providers.md](./docs/llm-providers.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
+> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、**沙箱分层（local / OS / Docker + 信任等级 + fail-closed）**、Web UI。
+> 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ LLM 厂商：[docs/llm-providers.md](./docs/llm-providers.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
 
@@ -35,10 +35,28 @@ cd web && pnpm install && pnpm dev   # http://127.0.0.1:5173（代理 /api 到 8
 cd web && pnpm build                 # 构建到 web/dist，后端自动托管
 ```
 
-页面：仪表盘（运行/排队/完成/失败/待审批/Token + 最近任务 + 系统与模型）、任务列表（筛选/新建/运行）、任务详情（实时时间线 SSE、步骤、模型消息、产物下载）、**审批（高风险工具暂停、批准并继续/拒绝）**、项目、模型（厂商/模型选择、连接测试）。
+页面：仪表盘（运行/排队/完成/失败/待审批/Token + 最近任务 + 系统与模型）、任务列表（筛选/新建/运行）、任务详情（实时时间线 SSE、步骤、模型消息、产物下载）、**审批（高风险工具暂停、批准并继续/拒绝）**、项目（沙箱/信任等级）、模型（厂商/模型选择、连接测试）。
 
 ![仪表盘](docs/screenshots/dashboard.png)
 ![审批](docs/screenshots/approvals.png)
+
+## 沙箱与信任等级
+
+审批管"要不要执行"，沙箱管"执行时能碰什么"。三种后端：
+
+| 后端 | 隔离 | 适用 |
+| --- | --- | --- |
+| `local` | 无（**不是安全边界**） | 本机开发、可信仓库 |
+| `os` | Linux bubblewrap / macOS Seatbelt | 内网可信代码 |
+| `docker` | 禁网、只读根、非 root、cap-drop、资源限额 | 不可信代码、CI |
+
+```bash
+uv run lofri sandbox                                   # 检测本机可用后端
+uv run lofri project set demo --sandbox os --trust trusted
+uv run lofri project set demo --sandbox docker --trust untrusted --image python:3.12-slim
+```
+
+信任等级：`dev`（默认，local 允许）/ `trusted`（禁止 local，优先 os）/ `untrusted`（必须 docker）。配置的后端不可用时 **fail-closed**，不会静默降级。详见 [docs/sandbox.md](./docs/sandbox.md)。
 
 ## 支持的 LLM 厂商
 
@@ -75,6 +93,8 @@ export LOFRI_LLM_MODEL=my-model
 | --- | --- |
 | `lofri init` | 初始化数据库与数据目录（自动迁移） |
 | `lofri project add <name> --path <dir>` | 创建项目（工作目录） |
+| `lofri project set <name> [--sandbox] [--trust] [--image]` | 设置沙箱/信任等级 |
+| `lofri sandbox` | 查看本机可用沙箱后端 |
 | `lofri project ls` | 项目列表 |
 | `lofri submit <title> --project <name> [--input <text>]` | 提交任务（Thread） |
 | `lofri run <thread-id> [--max-steps N] [--crash-after N]` | LLM Agent 循环；`--crash-after` 让 Worker 真实硬退出；`--fake` 回退 3 步假 Worker |
@@ -119,6 +139,7 @@ lofri/
   service/              # 状态机、线程服务
   scheduler/            # 租约、恢复
   runner/               # supervisor（父）+ worker_main（子）+ fake（进程内测试）
+  sandbox/              # Sandbox 后端：local / OS(bwrap/Seatbelt) / Docker
   server/               # FastAPI REST + SSE + 静态 UI 托管
 tests/                  # 单元 + 恢复 + supervisor + LLM + API + CLI 测试
 web/                    # Vue3 + Naive UI 前端（pnpm dev / build）

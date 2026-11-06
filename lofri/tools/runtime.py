@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 from typing import Any
 
 from lofri.errors import LofriError
+from lofri.sandbox import SandboxUnavailable, resolve_sandbox
 from lofri.service.thread_service import ThreadService
 
 MAX_READ_BYTES = 64 * 1024
@@ -135,36 +135,18 @@ def _resolve(workspace: Path, relative: str) -> Path:
     return target
 
 
-def _truncate(text: str, limit: int = 8192) -> str:
-    if len(text) <= limit:
-        return text
-    return text[:limit] + f"\n…[truncated {len(text) - limit} chars]"
-
-
-def _run(
-    command: str | list[str], workspace: Path, timeout_s: int, *, shell: bool
-) -> dict[str, Any]:
+def _sandbox_for(service: ThreadService, thread_id: str) -> Any:
     try:
-        completed = subprocess.run(
-            command,
-            shell=shell,
-            cwd=str(workspace),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_s,
-        )
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"timeout after {timeout_s}s"}
-    except OSError as exc:
-        return {"ok": False, "error": str(exc)}
-    return {
-        "ok": completed.returncode == 0,
-        "returncode": completed.returncode,
-        "stdout": _truncate(completed.stdout or ""),
-        "stderr": _truncate(completed.stderr or ""),
-    }
+        return resolve_sandbox(service.get_project_policy(thread_id))
+    except SandboxUnavailable as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _decorate(result: dict[str, Any], sandbox: Any) -> dict[str, Any]:
+    result.setdefault("sandbox", sandbox.name)
+    if sandbox.warning:
+        result.setdefault("sandbox_warning", sandbox.warning)
+    return result
 
 
 def execute_tool(
@@ -220,27 +202,58 @@ def execute_tool(
     if name == "shell_exec":
         command = str(args.get("command", ""))
         timeout_s = max(1, min(int(args.get("timeout_s", 60) or 60), 300))
-        return _run(command, workspace, timeout_s, shell=True)
+        sandbox = _sandbox_for(service, thread_id)
+        return _decorate(
+            sandbox.run(command, cwd=workspace, timeout_s=timeout_s, allow_network=False),
+            sandbox,
+        )
 
     if name == "git":
         action = str(args.get("action", "status"))
-        base = ["git", "-C", str(workspace)]
+        sandbox = _sandbox_for(service, thread_id)
+        base = ["git"]
+        allow_network = action == "push"
         if action == "status":
-            return _run(base + ["status", "--short", "--branch"], workspace, 60, shell=False)
+            result = sandbox.run(
+                base + ["status", "--short", "--branch"],
+                cwd=workspace,
+                timeout_s=60,
+                allow_network=allow_network,
+            )
+            return _decorate(result, sandbox)
         if action == "diff":
-            return _run(base + ["diff"], workspace, 60, shell=False)
+            result = sandbox.run(
+                base + ["diff"], cwd=workspace, timeout_s=60, allow_network=allow_network
+            )
+            return _decorate(result, sandbox)
         if action == "log":
-            return _run(base + ["log", "--oneline", "-n", "10"], workspace, 60, shell=False)
+            result = sandbox.run(
+                base + ["log", "--oneline", "-n", "10"],
+                cwd=workspace,
+                timeout_s=60,
+                allow_network=allow_network,
+            )
+            return _decorate(result, sandbox)
         if action == "commit":
             message = str(args.get("message") or "lofri: commit from agent")
-            staged = _run(base + ["add", "-A"], workspace, 60, shell=False)
+            staged = sandbox.run(
+                base + ["add", "-A"], cwd=workspace, timeout_s=60, allow_network=allow_network
+            )
             if not staged.get("ok"):
-                return staged
-            result = _run(base + ["commit", "-m", message], workspace, 60, shell=False)
+                return _decorate(staged, sandbox)
+            result = sandbox.run(
+                base + ["commit", "-m", message],
+                cwd=workspace,
+                timeout_s=60,
+                allow_network=allow_network,
+            )
             result["staged"] = staged
-            return result
+            return _decorate(result, sandbox)
         if action == "push":
-            return _run(base + ["push"], workspace, 120, shell=False)
+            result = sandbox.run(
+                base + ["push"], cwd=workspace, timeout_s=120, allow_network=True
+            )
+            return _decorate(result, sandbox)
         return {"ok": False, "error": f"unsupported git action: {action}"}
 
     if name == "finish":

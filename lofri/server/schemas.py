@@ -20,6 +20,8 @@ class ProjectOut(BaseModel):
     max_parallel: int
     created_at: str
     thread_count: int = 0
+    sandbox: str = "auto"
+    trust_level: str = "dev"
 
 
 class CreateThreadRequest(BaseModel):

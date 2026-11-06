@@ -57,6 +57,8 @@ export interface Project {
   max_parallel: number;
   created_at: string;
   thread_count: number;
+  sandbox: string;
+  trust_level: string;
 }
 
 export interface ThreadSummary {

@@ -48,3 +48,8 @@ def get_project_by_name(conn: sqlite3.Connection, name: str) -> sqlite3.Row | No
 
 def list_projects(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return list(conn.execute("SELECT * FROM projects ORDER BY created_at").fetchall())
+
+
+def update_policy(conn: sqlite3.Connection, name: str, policy_json: str) -> bool:
+    cursor = conn.execute("UPDATE projects SET policy_json = ? WHERE name = ?", (policy_json, name))
+    return cursor.rowcount == 1

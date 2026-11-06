@@ -20,6 +20,7 @@
 9. **工具只在父进程执行**：Worker 只发起 `tool.exec` 提案；所有路径校验/写入/策略在 `lofri/tools/` 与 `service/` 完成，禁止在子进程直接操作工作区。
 10. **厂商/模型只从注册表来**：新增厂商改 `lofri/llm/registry.py`；只有新协议才在 `lofri/llm/client.py` 加 adapter。CLI/业务层不得硬编码厂商名、base_url 或 Key；Key 只从环境变量/父进程读取。
 11. **DSH 凭据桥只读**：`lofri/llm/credentials.py` 只能读取 `~/.dsh/.credentials.yaml` 的 refs，禁止写回、打印或复制 Key；新增读取来源必须显式、可关闭（`LOFRI_DSH_CREDENTIALS=0`）。
+12. **沙箱 fail-closed**：工具执行必须经 `lofri/sandbox/` 解析后端；显式配置的后端不可用时**抛错，禁止静默降级到 local**。`local` 只能用于 `trust_level=dev`，结果必须带"不是安全边界"提示；`trusted` 禁止 local，`untrusted` 仅允许 docker。新增会启动子进程的工具必须走 sandbox。
 
 ## 命令
 
@@ -34,6 +35,8 @@ cd web && pnpm install && pnpm build   # 构建 UI 到 web/dist
 uv run lofri llm test   # 需配置 LOFRI_LLM_BASE_URL / LOFRI_LLM_MODEL
 uv run lofri llm providers
 uv run lofri llm models --provider deepseek
+uv run lofri sandbox
+uv run lofri project set demo --sandbox os --trust trusted
 ```
 
 ## 目录约定
@@ -43,6 +46,7 @@ uv run lofri llm models --provider deepseek
 - `lofri/scheduler/`：租约、恢复、后续调度循环
 - `lofri/rpc/`：父 ↔ 子 JSONL RPC 帧
 - `lofri/runner/`：`supervisor.py`（父进程：租约/心跳/超时/RPC 分发）、`worker_main.py`（子进程：ReAct/Fake 执行）、`fake.py`（进程内测试用）
+- `lofri/sandbox/`：Sandbox 接口 + local / OS(bwrap, Seatbelt) / Docker 后端；`resolve_sandbox` 负责信任等级与 fail-closed
 - `lofri/server/`：FastAPI REST + SSE + 静态 UI 托管；`runs.py` 管理后台 Runner 线程
 - `web/`：Vue3 + Naive UI 前端（pnpm；只调用 `/api/v1`，不直连 DB/子进程）
 - `lofri/events/`：事件类型与信封

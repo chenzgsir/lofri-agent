@@ -29,6 +29,18 @@ const columns = [
   },
   { title: "任务数", key: "thread_count", width: 90 },
   { title: "并发上限", key: "max_parallel", width: 100 },
+  {
+    title: "沙箱",
+    key: "sandbox",
+    width: 100,
+    render: (row: Project) => row.sandbox,
+  },
+  {
+    title: "信任等级",
+    key: "trust_level",
+    width: 110,
+    render: (row: Project) => row.trust_level,
+  },
 ];
 
 onMounted(load);

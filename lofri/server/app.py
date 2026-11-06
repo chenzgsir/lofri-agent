@@ -108,6 +108,16 @@ def _project_names(service: ThreadService) -> dict[str, str]:
     return {str(project["id"]): str(project["name"]) for project in service.list_projects()}
 
 
+def _project_policy_out(project: Any) -> tuple[str, str]:
+    try:
+        policy = json.loads(project["policy_json"] or "{}")
+    except json.JSONDecodeError:
+        policy = {}
+    if not isinstance(policy, dict):
+        policy = {}
+    return str(policy.get("sandbox", "auto")), str(policy.get("trust_level", "dev"))
+
+
 def _thread_summary(row: Any, project_names: dict[str, str]) -> ThreadSummary:
     return ThreadSummary(
         id=str(row["id"]),
@@ -206,6 +216,7 @@ def create_app(
         projects = []
         for project in thread_service.list_projects():
             pid = str(project["id"])
+            sandbox_name, trust_level = _project_policy_out(project)
             projects.append(
                 ProjectOut(
                     id=pid,
@@ -214,6 +225,8 @@ def create_app(
                     max_parallel=int(project["max_parallel"]),
                     created_at=str(project["created_at"]),
                     thread_count=counts.get(pid, 0),
+                    sandbox=sandbox_name,
+                    trust_level=trust_level,
                 )
             )
         del names
@@ -230,6 +243,7 @@ def create_app(
         project = thread_service.get_project_by_name(payload.name)
         if project is None:  # pragma: no cover - defensive
             raise HTTPException(status_code=500, detail="project vanished")
+        sandbox_name, trust_level = _project_policy_out(project)
         return ProjectOut(
             id=str(project["id"]),
             name=str(project["name"]),
@@ -237,6 +251,8 @@ def create_app(
             max_parallel=int(project["max_parallel"]),
             created_at=str(project["created_at"]),
             thread_count=0,
+            sandbox=sandbox_name,
+            trust_level=trust_level,
         )
 
     @api.get("/artifacts/{artifact_id}")

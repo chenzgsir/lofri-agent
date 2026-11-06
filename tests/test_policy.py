@@ -49,6 +49,7 @@ def test_shell_exec_runs_in_workspace(
         service, thread_id, None, "shell_exec", {"command": "echo hello-policy"}
     )
     assert result["ok"] is True
+    assert result["sandbox"] == "local"
     assert "hello-policy" in result["stdout"]
 
 

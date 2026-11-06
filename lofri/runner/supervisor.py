@@ -396,7 +396,11 @@ class WorkerSupervisor:
                 EventType.TOOL_CALL_RESULT,
                 actor="supervisor",
                 step_id=tool_step_id,
-                payload={"tool": tool_name, "ok": result.get("ok", True)},
+                payload={
+                    "tool": tool_name,
+                    "ok": result.get("ok", True),
+                    "sandbox": result.get("sandbox"),
+                },
             )
             return {"result": result, "message": message}
         if method == "thread.complete":

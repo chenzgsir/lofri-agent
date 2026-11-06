@@ -506,7 +506,7 @@ loop (max_steps, budget):
 
 ### 6.3 工具系统
 
-**内置工具（MVP 五个，恰好够跑研发场景）**：
+**内置工具（MVP 六个，恰好够跑研发场景）**：
 
 | 工具 | 能力 | 默认权限 |
 | --- | --- | --- |
@@ -515,6 +515,32 @@ loop (max_steps, budget):
 | `shell_exec` | 在工作目录执行命令 | **需审批**；危险命令 deny-list 直接拒绝；超时/输出截断 |
 | `git` | status/diff/log/commit/push | status/diff/log 允许；commit/push 需审批 |
 | `http` | 发起 HTTP 请求 | 默认禁止（P1，域名白名单） |
+
+### 6.4 沙箱分层与信任等级
+
+**决策**：不把 Docker 作为唯一/默认沙箱，也不把 OS 沙箱冒充安全边界；用"信任等级 → 后端"的显式映射，配置不可用时 fail-closed。
+
+| 后端 | 隔离能力 | 默认场景 |
+| --- | --- | --- |
+| `local` | 无（普通子进程） | 本机开发、可信仓库；结果带 warning |
+| `os` | Linux bwrap / macOS Seatbelt；只读系统目录、workspace 可写、默认禁网 | 内网服务器、可信代码 |
+| `docker` | 加固容器：禁网、只读根、非 root、cap-drop、资源限额 | 不可信代码、CI |
+
+**信任等级**（项目 `policy_json`）：
+
+| trust_level | auto 后端 | 约束 |
+| --- | --- | --- |
+| `dev` | `local` | 仅本机开发；显式 `local` 允许 |
+| `trusted` | `os`（不可用则 `docker`） | 禁止 `local` |
+| `untrusted` | `docker` | 仅允许 Docker；不可用则拒绝执行 |
+
+**约束**：
+- 显式配置后端不可用 → 抛错，不静默降级；
+- 每次工具执行记录 `sandbox` 到结果与 `tool_call.result` 事件；
+- Windows 没有 bwrap 等价物：`os` 不可用，需要真实隔离时用 Docker Desktop/WSL2；
+- microVM（Firecracker/Kata）与 gVisor 留到多租户/敌对代码阶段，不在 MVP 自研。
+
+详见 [docs/sandbox.md](./docs/sandbox.md)。
 
 **MCP 支持（双向，MVP 只做 Client）**：
 - **Client**：连接外部 MCP Server（stdio / Streamable HTTP），工具以 `mcp:<server>:<tool>` 命名进入注册表，权限与审计规则一视同仁；

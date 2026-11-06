@@ -144,7 +144,63 @@ def project_ls() -> None:
     """List projects."""
     with _service() as service:
         for project in service.list_projects():
-            typer.echo(f"{project['id']}  {project['name']:<16} {project['workspace_dir']}")
+            try:
+                policy = json.loads(project["policy_json"] or "{}")
+            except json.JSONDecodeError:
+                policy = {}
+            sandbox_name = policy.get("sandbox", "auto") if isinstance(policy, dict) else "auto"
+            trust = policy.get("trust_level", "dev") if isinstance(policy, dict) else "dev"
+            typer.echo(
+                f"{project['id']}  {project['name']:<16} {project['workspace_dir']}  "
+                f"sandbox={sandbox_name} trust={trust}"
+            )
+
+
+@project_app.command("set")
+def project_set(
+    name: str = typer.Argument(..., help="Project name."),
+    sandbox: str | None = typer.Option(
+        None, "--sandbox", help="auto|local|os|docker (default: policy/env/auto)."
+    ),
+    trust: str | None = typer.Option(
+        None, "--trust", help="dev|trusted|untrusted (default: dev)."
+    ),
+    image: str | None = typer.Option(None, "--image", help="Docker image for the docker backend."),
+) -> None:
+    """Set project sandbox/trust policy."""
+    updates: dict[str, object] = {}
+    if sandbox is not None:
+        if sandbox not in {"auto", "local", "os", "docker"}:
+            typer.echo("sandbox must be auto|local|os|docker", err=True)
+            raise typer.Exit(code=2)
+        updates["sandbox"] = sandbox
+    if trust is not None:
+        if trust not in {"dev", "trusted", "untrusted"}:
+            typer.echo("trust must be dev|trusted|untrusted", err=True)
+            raise typer.Exit(code=2)
+        updates["trust_level"] = trust
+    if image is not None:
+        updates["sandbox_image"] = image
+    if not updates:
+        typer.echo("nothing to update")
+        return
+    with _service() as service:
+        policy = service.update_project_policy(name, updates)
+    typer.echo(json.dumps(policy, ensure_ascii=False))
+
+
+@app.command()
+def sandbox() -> None:
+    """Show sandbox backend availability on this machine."""
+    from lofri.sandbox import sandbox_status
+
+    status = sandbox_status()
+    typer.echo(f"platform {status['platform']}")
+    typer.echo("local    available (NOT a security boundary)")
+    typer.echo(f"os       {'available' if status['os'] else 'unavailable'}")
+    typer.echo(f"docker   {'available' if status['docker'] else 'unavailable'}")
+    typer.echo(f"image    {status['docker_image']}")
+    typer.echo("usage    lofri project set <name> --sandbox os --trust trusted")
 
 
 @app.command()
@@ -331,6 +387,14 @@ def doctor() -> None:
     typer.echo(f"tables   {len(tables)}: {', '.join(tables)}")
     typer.echo(f"threads  {threads['n'] if threads else 0}")
     typer.echo(f"leases   {leases['n'] if leases else 0}")
+    from lofri.sandbox import sandbox_status
+
+    sandbox_state = sandbox_status()
+    typer.echo(
+        f"sandbox  local=yes os={'yes' if sandbox_state['os'] else 'no'} "
+        f"docker={'yes' if sandbox_state['docker'] else 'no'} "
+        f"(local is NOT a security boundary)"
+    )
     typer.echo(
         f"worker   heartbeat {settings.worker_heartbeat_s}s, "
         f"timeout {settings.worker_timeout_s}s"

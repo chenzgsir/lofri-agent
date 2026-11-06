@@ -386,6 +386,25 @@ class ThreadService:
             policy = self._project_policy(conn, thread_id)
         return evaluate(tool, args, policy)
 
+    def get_project_policy(self, thread_id: str) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            return self._project_policy(conn, thread_id)
+
+    def update_project_policy(self, project_name: str, updates: dict[str, Any]) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            project = repo_projects.get_project_by_name(conn, project_name)
+            if project is None:
+                raise NotFoundError(f"project not found: {project_name}")
+            try:
+                policy = json.loads(project["policy_json"] or "{}")
+            except json.JSONDecodeError:
+                policy = {}
+            if not isinstance(policy, dict):
+                policy = {}
+            policy.update(updates)
+            repo_projects.update_policy(conn, project_name, json.dumps(policy, ensure_ascii=False))
+            return policy
+
     def get_tool_call(self, tool_call_id: str | None) -> sqlite3.Row | None:
         if not tool_call_id:
             return None

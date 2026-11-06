@@ -2,6 +2,47 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-06 · M3.1 沙箱分层 + 信任等级 + fail-closed
+
+**目标**：把"审批"和"隔离"拆开——审批管意图，沙箱管边界；Docker 不强制、不冒充唯一方案，Windows 明确降级。
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| 后端抽象 | `Sandbox` 接口 + `LocalSandbox`（无隔离，dev-only）、`OsSandbox`（Linux bwrap / macOS Seatbelt）、`DockerSandbox`（禁网/只读根/非 root/cap-drop/资源限额） | `lofri/sandbox/backends.py` |
+| 信任等级 | 项目 policy：`trust_level=dev/trusted/untrusted`、`sandbox=auto/local/os/docker`、`sandbox_image`；解析规则与 fail-closed | `resolve_sandbox()` |
+| 工具接入 | `shell_exec`、`git` 统一走 sandbox；结果带 `sandbox` 与 local warning；事件 `tool_call.result.sandbox` 审计 | `lofri/tools/runtime.py`、`supervisor.py` |
+| 配置入口 | `lofri sandbox`（检测平台/后端）、`lofri project set --sandbox --trust --image`；`doctor` 增加沙箱行 | `lofri/cli.py` |
+| API/UI | 项目列表返回 `sandbox/trust_level`，项目页展示；审批/任务详情仍可看到工具调用 | `lofri/server`、`web/` |
+| 文档 | 新增 [docs/sandbox.md](./sandbox.md)；设计文档 §6.4 记录 ADR | `docs/sandbox.md`、`design_proposal.md` |
+
+**验证**
+
+- 本机（Windows）：`lofri sandbox` → `local=yes / os=no / docker=yes`；
+  `sandbox=os` + `trust=trusted` 执行 shell **fail-closed**（抛 `ToolError`，不降级）；
+  Docker 后端用 `busybox:latest` 实跑 `echo docker-sandbox-ok` 成功（结果 `sandbox=docker`）。
+- **Docker 全链路**：`docker-demo`（`trust=untrusted`、`sandbox=docker`、`busybox`）真实模型任务：
+  `WAITING_APPROVAL → 批准 → 自动续跑 → COMPLETED`（1571 tokens，5 步）；
+  `tool_call.result` 事件带 `sandbox=docker`，工具输出 `docker-from-ui`。
+- 测试：**87 passed**（新增 sandbox 9 个：local、trust 规则、fail-closed、policy roundtrip、Docker 集成）；ruff、mypy 全绿。
+- 原有审批/恢复/LLM 测试全部保持通过。
+
+**边界/待办**
+
+1. Linux bwrap 与 macOS Seatbelt 的代码路径已实现，但本机是 Windows，**未在真实 Linux/macOS 上执行过**；需要 CI 或服务器验证（测试会按平台跳过）。
+2. Docker 镜像必须自带工具链（默认 `python:3.12-slim` 无 git）；后续可做 per-project image 构建/缓存。
+3. 网络策略目前是"shell 禁网、git push 放行"，还没有域名白名单/代理；`http` 工具未实现。
+4. `fs_*` 工具仍在父进程直接执行（路径 jail），没有进沙箱；它们不启动子进程，风险面小，但严格模式可后续统一。
+5. 还没有 gVisor/microVM；多租户/敌对代码阶段再评估。
+
+**下一步（M5）**
+
+- PR 预评审场景：拉 diff → 结构化评论 → Review API 回写；用 sandbox 跑 lint/test。
+- 补 Docker 镜像预置、CI 上的 bwrap 集成测试、网络白名单。
+
+---
+
 ## 2026-11-05 · M3 审批 Gate + 权限策略 + shell/git 工具完成
 
 **目标**：让高风险操作真正"停下来等人批"，批准后自动续跑、拒绝后把拒绝作为工具结果交回模型；同时补上 shell/git 工具，使 Agent 能处理真实研发任务。

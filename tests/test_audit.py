@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import csv
 import sqlite3
 from pathlib import Path
 
+from typer.testing import CliRunner
+
+from lofri.cli import app as cli_app
 from lofri.config import Settings
 from lofri.service.thread_service import ThreadService
 
@@ -34,3 +38,22 @@ def test_sqlite_backup(
     finally:
         conn.close()
     assert count == 1
+
+
+def test_audit_export_csv(
+    settings: Settings, service: ThreadService, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("LOFRI_HOME", str(settings.home))
+    monkeypatch.setenv("LOFRI_DB_NAME", settings.db_name)
+    service.ensure_project("csv", tmp_path / "csv-workspace")
+    thread_id = service.create_thread(project_name="csv", title="csv", goal="inspect")
+    output = tmp_path / "audit.csv"
+    result = CliRunner().invoke(
+        cli_app, ["audit", "export", "-o", str(output), "--format", "csv"]
+    )
+    assert result.exit_code == 0, result.output
+    with output.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert rows
+    assert rows[0]["thread_id"] == thread_id
+    assert rows[0]["status"] == "PENDING"

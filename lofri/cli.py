@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import sys
 from collections.abc import Iterator
@@ -856,8 +857,12 @@ def worktree_create(
 def audit_export(
     output: Path = typer.Option(..., "--output", "-o", help="JSONL output path."),
     thread: str | None = typer.Option(None, "--thread", help="Only export one thread."),
+    format: str = typer.Option("jsonl", "--format", help="jsonl or csv"),
 ) -> None:
     """Export thread snapshots (thread/events/steps/tool_calls/approvals)."""
+    if format not in {"jsonl", "csv"}:
+        typer.echo(f"error: unknown format: {format}", err=True)
+        raise typer.Exit(code=2)
     with _service() as service:
         ids = (
             [thread]
@@ -866,14 +871,40 @@ def audit_export(
         )
         output = output.expanduser()
         output.parent.mkdir(parents=True, exist_ok=True)
-        with output.open("w", encoding="utf-8") as handle:
-            for thread_id in ids:
-                handle.write(
-                    json.dumps(
-                        service.export_thread_snapshot(thread_id), ensure_ascii=False
+        if format == "csv":
+            with output.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(_AUDIT_CSV_HEADER)
+                for thread_id in ids:
+                    snapshot = service.export_thread_snapshot(thread_id)
+                    row = snapshot["thread"]
+                    writer.writerow(
+                        [
+                            _snapshot_field(row, "id"),
+                            _snapshot_field(row, "project_id"),
+                            _snapshot_field(row, "project_name"),
+                            _snapshot_field(row, "title"),
+                            _snapshot_field(row, "status"),
+                            _snapshot_field(row, "attempt"),
+                            _snapshot_field(row, "created_at"),
+                            _snapshot_field(row, "ended_at"),
+                            _snapshot_field(row, "used_tokens"),
+                            _snapshot_field(row, "used_usd"),
+                            len(snapshot.get("events") or []),
+                            len(snapshot.get("tool_calls") or []),
+                            len(snapshot.get("artifacts") or []),
+                            len(snapshot.get("approvals") or []),
+                        ]
                     )
-                    + "\n"
-                )
+        else:
+            with output.open("w", encoding="utf-8") as handle:
+                for thread_id in ids:
+                    handle.write(
+                        json.dumps(
+                            service.export_thread_snapshot(thread_id), ensure_ascii=False
+                        )
+                        + "\n"
+                    )
     typer.echo(f"exported {len(ids)} thread(s) -> {output}")
 
 
@@ -1006,6 +1037,28 @@ def demo() -> None:
         typer.echo("5) detail:")
         _print_thread(service, thread_id, events=50)
         typer.echo(f"   artifact file: {workspace / 'hello.txt'}")
+
+
+_AUDIT_CSV_HEADER = [
+    "thread_id",
+    "project_id",
+    "project_name",
+    "title",
+    "status",
+    "attempt",
+    "created_at",
+    "ended_at",
+    "used_tokens",
+    "used_usd",
+    "event_count",
+    "tool_call_count",
+    "artifact_count",
+    "approval_count",
+]
+
+
+def _snapshot_field(row: dict, key: str) -> object:
+    return row.get(key)
 
 
 if __name__ == "__main__":

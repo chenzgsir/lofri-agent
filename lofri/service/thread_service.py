@@ -22,6 +22,7 @@ from lofri.store import (
     repo_threads,
     repo_tool_calls,
     repo_usage,
+    repo_webhooks,
 )
 from lofri.store.db import Database
 
@@ -414,6 +415,31 @@ class ThreadService:
             if isinstance(policy, dict) and policy.get("github_repo") == repo:
                 return project
         return None
+
+    def claim_webhook_delivery(
+        self,
+        delivery_id: str,
+        *,
+        event: str,
+        repo: str | None = None,
+        pr_number: int | None = None,
+    ) -> bool:
+        with self.db.transaction() as conn:
+            return repo_webhooks.claim(
+                conn,
+                delivery_id=delivery_id,
+                event=event,
+                repo=repo,
+                pr_number=pr_number,
+            )
+
+    def mark_webhook_thread(self, delivery_id: str, thread_id: str) -> None:
+        with self.db.transaction() as conn:
+            repo_webhooks.mark_thread(conn, delivery_id, thread_id)
+
+    def release_webhook_delivery(self, delivery_id: str) -> None:
+        with self.db.transaction() as conn:
+            repo_webhooks.release(conn, delivery_id)
 
     def get_tool_call(self, tool_call_id: str | None) -> sqlite3.Row | None:
         if not tool_call_id:

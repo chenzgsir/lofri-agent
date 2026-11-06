@@ -171,6 +171,11 @@ def project_set(
     github_repo: str | None = typer.Option(
         None, "--github-repo", help="GitHub repo owner/name for webhook review mapping."
     ),
+    github_auto_fetch: bool | None = typer.Option(
+        None,
+        "--github-auto-fetch/--no-github-auto-fetch",
+        help="Fetch PR base/head refs before webhook-triggered reviews.",
+    ),
 ) -> None:
     """Set project sandbox/trust policy."""
     updates: dict[str, object] = {}
@@ -188,6 +193,8 @@ def project_set(
         updates["sandbox_image"] = image
     if github_repo is not None:
         updates["github_repo"] = github_repo
+    if github_auto_fetch is not None:
+        updates["github_auto_fetch"] = github_auto_fetch
     if not updates:
         typer.echo("nothing to update")
         return

@@ -7,7 +7,6 @@ import hashlib
 import hmac
 import json
 import os
-from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -199,7 +198,6 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.service = thread_service
     app.state.run_manager = run_manager
-    app.state.webhook_deliveries = deque(maxlen=1000)
 
     app.add_middleware(
         CORSMiddleware,
@@ -371,13 +369,6 @@ def create_app(
         if action not in {"opened", "synchronize", "reopened"}:
             return {"ok": True, "ignored": f"action:{action}"}
 
-        delivery = request.headers.get("x-github-delivery", "")
-        if delivery:
-            deliveries: deque[str] = app.state.webhook_deliveries
-            if delivery in deliveries:
-                return {"ok": True, "ignored": "duplicate delivery"}
-            deliveries.append(delivery)
-
         pull = payload.get("pull_request") or {}
         repository = payload.get("repository") or {}
         repo = str(repository.get("full_name", ""))
@@ -386,16 +377,50 @@ def create_app(
         number = pull.get("number")
         if not repo or not base or not head or not isinstance(number, int):
             raise HTTPException(status_code=400, detail="incomplete pull_request payload")
+
+        delivery = request.headers.get("x-github-delivery", "")
+        if delivery:
+            claimed = thread_service.claim_webhook_delivery(
+                delivery,
+                event=event,
+                repo=repo,
+                pr_number=number,
+            )
+            if not claimed:
+                return {"ok": True, "ignored": "duplicate delivery"}
+
         project = thread_service.find_project_by_github_repo(repo)
         if project is None:
+            if delivery:
+                thread_service.release_webhook_delivery(delivery)
             return {"ok": True, "ignored": "no project mapped to repo", "repo": repo}
+
+        base_ref, head_ref = base, head
+        try:
+            policy = json.loads(project["policy_json"] or "{}")
+        except json.JSONDecodeError:
+            policy = {}
+        if isinstance(policy, dict) and policy.get("github_auto_fetch"):
+            from lofri.git_sync import fetch_pr_refs
+
+            try:
+                base_ref, head_ref = fetch_pr_refs(
+                    project["workspace_dir"],
+                    base=base,
+                    head=head,
+                    pr_number=number,
+                )
+            except LofriError as exc:
+                if delivery:
+                    thread_service.release_webhook_delivery(delivery)
+                raise HTTPException(status_code=502, detail=f"git fetch failed: {exc}") from exc
 
         try:
             thread_id = create_review_thread(
                 thread_service,
                 project=str(project["name"]),
-                base=base,
-                head=head,
+                base=base_ref,
+                head=head_ref,
                 focus=f"GitHub PR #{number}: {pull.get('title', '')}",
                 title=f"PR review: {repo}#{number}",
             )
@@ -403,15 +428,19 @@ def create_app(
                 thread_id, RunRequest(mode="agent", max_steps=32)
             )
         except LofriError as exc:
+            if delivery:
+                thread_service.release_webhook_delivery(delivery)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if delivery:
+            thread_service.mark_webhook_thread(delivery, thread_id)
         return {
             "ok": True,
             "thread_id": thread_id,
             "run_state": record.state,
             "repo": repo,
             "pr": number,
-            "base": base,
-            "head": head,
+            "base": base_ref,
+            "head": head_ref,
         }
 
     # ------------------------------------------------------------------ github

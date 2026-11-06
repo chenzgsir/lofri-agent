@@ -109,11 +109,13 @@ PR opened/synchronize/reopened 自动创建评审任务：
 
 ```bash
 uv run lofri project set myrepo --github-repo owner/repo
+# 可选：webhook 触发时自动 fetch PR refs（使用 workspace 自己的 remote/凭据）
+uv run lofri project set myrepo --github-repo owner/repo --github-auto-fetch
 export GITHUB_WEBHOOK_SECRET=随机长字符串   # PowerShell: $env:...
 uv run lofri web
 ```
 
-GitHub Webhook URL：`https://<公网地址>/api/v1/webhooks/github`，事件选 **Pull requests**。签名缺失/错误会被拒绝（fail-closed）；同 delivery 去重；本地 workspace 需先同步 base/head 分支。详见 [docs/webhooks.md](./docs/webhooks.md)。
+GitHub Webhook URL：`https://<公网地址>/api/v1/webhooks/github`，事件选 **Pull requests**。签名缺失/错误会被拒绝（fail-closed）；delivery 落库去重；默认不 fetch，打开 `github_auto_fetch` 后评审 ref 为 `origin/<base>` 与 `origin/pr-<N>`。详见 [docs/webhooks.md](./docs/webhooks.md)。
 
 ## 支持的 LLM 厂商
 

@@ -32,7 +32,7 @@
   - minor：缺少 docstring/类型提示
   - 测试阶段 `python -m pytest -q test_calc.py` 触发审批并获准，走 `local` 沙箱
 - 截图：`docs/screenshots/review.png`（发起页）、`docs/screenshots/review-result.png`（结构化结果）、`docs/screenshots/github-publish.png`（发布卡片）。
-- GitHub 发布：API/CLI dry-run 已验证；**真实发布已跑通**：`chenzgsir/lofri-agnet#1` 收到评论（review id `5797156933`，state `COMMENTED`，body 2,655 字符）。
+- GitHub 发布：API/CLI dry-run 已验证；**真实发布已跑通**：`chenzgsir/lofri-agent#1` 收到评论（review id `5797156933`，state `COMMENTED`，body 2,655 字符）。
   GitHub 不允许对自己的 PR `REQUEST_CHANGES/APPROVE`（422），实现自动降级为 `COMMENT`，内容与 verdict 不变；PR 作者是他人时仍走原事件。
 - 测试：**100 passed**；ruff、mypy 全绿。
 

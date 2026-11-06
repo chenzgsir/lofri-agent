@@ -98,12 +98,15 @@ class LocalSandbox(Sandbox):
 
 
 def _result(sandbox: str, completed: subprocess.CompletedProcess[str]) -> dict[str, Any]:
+    stdout = completed.stdout or ""
+    stderr = completed.stderr or ""
     return {
         "ok": completed.returncode == 0,
         "sandbox": sandbox,
         "returncode": completed.returncode,
-        "stdout": _truncate(completed.stdout or ""),
-        "stderr": _truncate(completed.stderr or ""),
+        "stdout": _truncate(stdout),
+        "stderr": _truncate(stderr),
+        "truncated": len(stdout) > 8192 or len(stderr) > 8192,
     }
 
 

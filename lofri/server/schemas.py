@@ -204,6 +204,24 @@ class ArtifactTextOut(BaseModel):
     truncated: bool = False
 
 
+class GitHubReviewRequest(BaseModel):
+    thread_id: str
+    repo: str
+    pr: int = Field(ge=1)
+    inline: bool = False
+    dry_run: bool = True
+
+
+class GitHubReviewResponse(BaseModel):
+    ok: bool
+    dry_run: bool
+    url: str
+    event: str | None = None
+    review_id: int | None = None
+    state: str | None = None
+    payload: dict[str, Any] | None = None
+
+
 class HealthOut(BaseModel):
     status: str
     version: str

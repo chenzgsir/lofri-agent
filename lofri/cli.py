@@ -42,6 +42,8 @@ app = typer.Typer(
 )
 project_app = typer.Typer(help="Manage projects.")
 app.add_typer(project_app, name="project")
+github_app = typer.Typer(help="GitHub integration.")
+app.add_typer(github_app, name="github")
 llm_app = typer.Typer(help="LLM configuration and connectivity.")
 app.add_typer(llm_app, name="llm")
 
@@ -613,6 +615,37 @@ def review(
         )
     typer.echo(f"{thread_id}  PR review: {base}...{head}")
     typer.echo(f"next: lofri run {thread_id}")
+
+
+@github_app.command("review")
+def github_review(
+    thread_id: str = typer.Argument(..., help="Thread id with review.json."),
+    repo: str = typer.Option(..., "--repo", help="owner/name."),
+    pr: int = typer.Option(..., "--pr", help="Pull request number."),
+    dry_run: bool = typer.Option(
+        True, "--dry-run/--post", help="Preview by default; --post to publish."
+    ),
+    inline: bool = typer.Option(
+        False, "--inline", help="Attach line comments (may fail outside diff hunks)."
+    ),
+) -> None:
+    """Publish a structured review to a GitHub pull request."""
+    from lofri.github import publish_review
+
+    with _service() as service:
+        try:
+            result = publish_review(
+                service,
+                thread_id=thread_id,
+                repo=repo,
+                pr_number=pr,
+                inline=inline,
+                dry_run=dry_run,
+            )
+        except LofriError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 @app.command()

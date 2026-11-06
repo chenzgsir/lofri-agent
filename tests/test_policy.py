@@ -101,6 +101,16 @@ def test_git_diff_between_refs(
     assert result["ok"] is True, result
     assert "new_line" in result["stdout"]
 
+    filtered = execute_tool(
+        service,
+        thread_id,
+        None,
+        "git",
+        {"action": "diff", "base": base, "head": "feature", "path": "app.py"},
+    )
+    assert filtered["ok"] is True, filtered
+    assert "new_line" in filtered["stdout"]
+
 
 def test_path_escape_still_rejected(
     service: ThreadService, settings: Settings, tmp_path: Path

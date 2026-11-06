@@ -38,6 +38,7 @@ uv run lofri llm models --provider deepseek
 uv run lofri sandbox
 uv run lofri project set demo --sandbox os --trust trusted
 uv run lofri review --project demo --base main --head feature
+uv run lofri github review <thread-id> --repo owner/name --pr 1   # dry-run
 ```
 
 ## 目录约定

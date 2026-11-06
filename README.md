@@ -2,7 +2,7 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、**PR 预评审（真实 git diff → review.md）**。
+> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、**PR 预评审（结构化 review.json → GitHub Review dry-run/发布）**。
 > 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ LLM 厂商：[docs/llm-providers.md](./docs/llm-providers.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
@@ -50,7 +50,19 @@ uv run lofri review --project myrepo --base main --head feature --focus "重点�
 
 Agent 会：`git diff base...head` → 读上下文 →（需要时）跑测试（触发审批，走沙箱）→ 调用 `review_submit` 提交结构化评审（verdict / 分级 comments / 测试建议），自动生成 `review.json` 与 `review.md` → finish。任务详情直接渲染 verdict、comment 级别/文件行号/建议；产物可预览或下载。
 
+评审结果可发布到 GitHub PR：
+
+```bash
+export GITHUB_TOKEN=...   # 只在父进程读取，不落日志
+# 默认 dry-run：只打印 payload；--post 才真正发送
+uv run lofri github review <thread-id> --repo owner/name --pr 123
+uv run lofri github review <thread-id> --repo owner/name --pr 123 --post
+```
+
+也可以在任务详情"发布到 GitHub"卡片里先预览、再发布；`--inline` 会把评论挂到 diff 行（行号不在 hunk 内时 GitHub 会拒绝）。
+
 ![结构化评审](docs/screenshots/review-result.png)
+![GitHub 发布](docs/screenshots/github-publish.png)
 
 ## 沙箱与信任等级
 
@@ -110,6 +122,7 @@ export LOFRI_LLM_MODEL=my-model
 | `lofri project ls` | 项目列表 |
 | `lofri submit <title> --project <name> [--input <text>]` | 提交任务（Thread） |
 | `lofri review --project <name> [--base] [--head] [--focus]` | 创建 PR 预评审线程 |
+| `lofri github review <thread-id> --repo owner/name --pr N [--post] [--inline]` | 预览（默认 dry-run）或发布 PR Review |
 | `lofri run <thread-id> [--max-steps N] [--crash-after N]` | LLM Agent 循环；`--crash-after` 让 Worker 真实硬退出；`--fake` 回退 3 步假 Worker |
 | `lofri approvals [--status pending]` | 查看待审批/历史审批 |
 | `lofri approve <approval-id> [--reject] [--reason]` | 批准或拒绝高风险工具调用 |

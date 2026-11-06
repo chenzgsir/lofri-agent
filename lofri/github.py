@@ -1,0 +1,172 @@
+"""GitHub PR review publishing (token stays in the parent process)."""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from lofri.errors import LofriError, NotFoundError
+from lofri.service.thread_service import ThreadService
+
+DEFAULT_API_BASE = "https://api.github.com"
+_EVENTS = {
+    "approve": "APPROVE",
+    "request_changes": "REQUEST_CHANGES",
+    "comment": "COMMENT",
+}
+
+
+class GitHubError(LofriError):
+    pass
+
+
+def github_token() -> str | None:
+    return os.environ.get("GITHUB_TOKEN") or os.environ.get("LOFRI_GITHUB_TOKEN")
+
+
+def load_review(service: ThreadService, thread_id: str) -> dict[str, Any]:
+    thread = service.get_thread(thread_id)
+    if thread is None:
+        raise NotFoundError(f"thread not found: {thread_id}")
+    artifact = next(
+        (row for row in service.list_artifacts(thread_id) if row["name"] == "review.json"),
+        None,
+    )
+    if artifact is None or not artifact["rel_path"]:
+        raise GitHubError("thread has no review.json artifact; run a review first")
+    workspace = Path(str(thread["workspace_dir"])).resolve()
+    target = (workspace / str(artifact["rel_path"])).resolve()
+    if workspace not in target.parents or not target.is_file():
+        raise GitHubError("review.json artifact file is missing")
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise GitHubError(f"review.json is invalid: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise GitHubError("review.json must be an object")
+    return payload
+
+
+def _markdown(review: dict[str, Any]) -> str:
+    lines = [
+        f"## PR 预评审：{review.get('verdict', 'comment')}",
+        "",
+        str(review.get("summary", "")),
+        "",
+    ]
+    comments = review.get("comments") or []
+    if comments:
+        lines.append("### 风险与问题")
+        lines.append("")
+        for item in comments:
+            location = str(item.get("file", ""))
+            if item.get("line"):
+                location += f":{item['line']}"
+            suffix = f"（建议：{item['suggestion']}）" if item.get("suggestion") else ""
+            lines.append(
+                f"- **{item.get('severity', 'minor')}** `{location}` "
+                f"{item.get('message', '')}{suffix}"
+            )
+        lines.append("")
+    suggestions = review.get("test_suggestions") or []
+    if suggestions:
+        lines.append("### 测试建议")
+        lines.append("")
+        lines.extend(f"- {item}" for item in suggestions)
+        lines.append("")
+    return "\n".join(lines)
+
+
+def build_payload(
+    review: dict[str, Any], *, inline: bool = False
+) -> dict[str, Any]:
+    verdict = str(review.get("verdict", "comment"))
+    event = _EVENTS.get(verdict, "COMMENT")
+    payload: dict[str, Any] = {"event": event, "body": _markdown(review)}
+    if inline:
+        comments = []
+        for item in review.get("comments") or []:
+            line = item.get("line")
+            if not isinstance(line, int) or line <= 0 or not item.get("file"):
+                continue
+            body = f"**{item.get('severity', 'minor')}**: {item.get('message', '')}"
+            if item.get("suggestion"):
+                body += f"\n\n建议：{item['suggestion']}"
+            comments.append(
+                {"path": str(item["file"]), "line": line, "side": "RIGHT", "body": body}
+            )
+        if comments:
+            payload["comments"] = comments
+    return payload
+
+
+def _post(url: str, payload: dict[str, Any], token: str, timeout_s: float) -> dict[str, Any]:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=data,
+        method="POST",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": "lofri",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:1000]
+        raise GitHubError(f"GitHub API {exc.code}: {detail}") from exc
+    except OSError as exc:
+        raise GitHubError(f"GitHub API request failed: {exc}") from exc
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        parsed = {"raw": raw}
+    return parsed if isinstance(parsed, dict) else {"raw": raw}
+
+
+def publish_review(
+    service: ThreadService,
+    *,
+    thread_id: str,
+    repo: str,
+    pr_number: int,
+    token: str | None = None,
+    inline: bool = False,
+    dry_run: bool = False,
+    api_base: str | None = None,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    if "/" not in repo or pr_number <= 0:
+        raise GitHubError("repo must be owner/name and pr_number positive")
+    review = load_review(service, thread_id)
+    payload = build_payload(review, inline=inline)
+    base = (api_base or os.environ.get("GITHUB_API_BASE", DEFAULT_API_BASE)).rstrip("/")
+    url = f"{base}/repos/{repo}/pulls/{pr_number}/reviews"
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "url": url,
+            "event": payload["event"],
+            "payload": payload,
+        }
+    key = token or github_token()
+    if not key:
+        raise GitHubError("GITHUB_TOKEN (or LOFRI_GITHUB_TOKEN) is not set")
+    response = _post(url, payload, key, timeout_s)
+    return {
+        "ok": True,
+        "dry_run": False,
+        "url": str(response.get("html_url") or url),
+        "review_id": response.get("id"),
+        "state": response.get("state"),
+    }

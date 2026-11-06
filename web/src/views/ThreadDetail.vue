@@ -5,8 +5,11 @@ import {
   NAlert,
   NButton,
   NCard,
+  NCheckbox,
   NDataTable,
   NEmpty,
+  NInput,
+  NInputNumber,
   NList,
   NListItem,
   NModal,
@@ -26,6 +29,7 @@ import {
   type Approval,
   type Artifact,
   type EventItem,
+  type GitHubReviewResult,
   type ReviewArtifact,
   type ReviewComment,
   type Step,
@@ -46,6 +50,12 @@ const showPreview = ref(false);
 const previewName = ref("");
 const previewContent = ref("");
 const reviewResult = ref<ReviewArtifact | null>(null);
+const githubRepo = ref("");
+const githubPr = ref<number | null>(null);
+const githubInline = ref(false);
+const githubBusy = ref(false);
+const githubResult = ref<GitHubReviewResult | null>(null);
+const githubError = ref("");
 
 const reviewColumns = [
   {
@@ -243,6 +253,30 @@ async function previewArtifact(artifact: Artifact) {
   }
 }
 
+async function publishGithub(dryRun: boolean) {
+  if (!githubRepo.value.trim() || !githubPr.value) {
+    message.warning("请填写 owner/repo 与 PR 编号");
+    return;
+  }
+  githubBusy.value = true;
+  githubError.value = "";
+  githubResult.value = null;
+  try {
+    githubResult.value = await api.publishGithubReview({
+      thread_id: threadId.value,
+      repo: githubRepo.value.trim(),
+      pr: githubPr.value,
+      inline: githubInline.value,
+      dry_run: dryRun,
+    });
+    message.success(dryRun ? "已生成请求预览" : "已发布到 GitHub");
+  } catch (err) {
+    githubError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    githubBusy.value = false;
+  }
+}
+
 function statusType(status: string) {
   if (status === "COMPLETED") return "success" as const;
   if (status === "FAILED" || status === "CANCELLED") return "error" as const;
@@ -361,6 +395,34 @@ function pretty(value: unknown) {
           <ul style="margin: 6px 0 0 18px; font-size: 13px; line-height: 1.8">
             <li v-for="(tip, index) in reviewResult.test_suggestions" :key="index">{{ tip }}</li>
           </ul>
+        </div>
+      </NCard>
+
+      <NCard v-if="reviewResult" size="small" title="发布到 GitHub" style="margin-bottom: 16px">
+        <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center">
+          <NInput v-model:value="githubRepo" placeholder="owner/repo" style="width: 230px" />
+          <NInputNumber v-model:value="githubPr" :min="1" placeholder="PR #" style="width: 120px" />
+          <NCheckbox v-model:checked="githubInline">行内评论</NCheckbox>
+          <NButton size="small" :loading="githubBusy" @click="publishGithub(true)">
+            预览请求
+          </NButton>
+          <NButton size="small" type="primary" :loading="githubBusy" @click="publishGithub(false)">
+            发布 Review
+          </NButton>
+        </div>
+        <NAlert v-if="githubError" type="error" style="margin-top: 10px">
+          {{ githubError }}
+        </NAlert>
+        <div v-if="githubResult" style="margin-top: 10px">
+          <a v-if="!githubResult.dry_run" :href="githubResult.url" target="_blank">
+            打开 PR Review
+          </a>
+          <span v-else style="font-size: 12px; opacity: 0.7">
+            dry-run：event={{ githubResult.event }}，未发送
+          </span>
+          <pre class="payload" style="max-height: 240px; overflow: auto; margin-top: 8px">{{
+            pretty(githubResult.payload ?? githubResult)
+          }}</pre>
         </div>
       </NCard>
 

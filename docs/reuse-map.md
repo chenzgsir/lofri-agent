@@ -70,4 +70,5 @@
 | 2026-11-05 | M4：Web UI 采用 Vue3 + Naive UI + vue-router；API 用 FastAPI + sse-starlette；未引入图表库/状态库 | 复用优先；页面需求简单，避免额外依赖 |
 | 2026-11-05 | M3：审批 Gate/策略/工具审计自研（对照 OPA/dsh Gate）；shell/git 复用系统命令；未引入策略引擎依赖 | 策略与审批需与 Ticket/Step/事件同事务；OPA 会引入独立服务 |
 | 2026-11-06 | M3.1：沙箱复用系统 bwrap/Seatbelt/Docker CLI，不自研内核隔离；Docker 保持可选 | OS/Docker 已有成熟边界；自研 microVM 成本高且 MVP 不需要 |
-| 2026-11-06 | M5：PR 预评审复用系统 git CLI + 现有 Agent 循环/审批/沙箱，不引入 review 框架或 GitHub SDK | 场景先用本地 diff 验证；Review API 回写后续按需接入 |
+| 2026-11-06 | M5：PR 预评审复用系统 git CLI + 现有 Agent 循环/审批/沙箱，不引入 review 框架或 GitHub SDK | 场景先用本地 diff 验证；GitHub Review API 用标准库 urllib 直连 |
+| 2026-11-06 | M5.1：GitHub Review 发布不引入 PyGithub/octokit，复用标准库 urllib + 结构化 review.json | 只有两个端点（reviews/POST），依赖越少越好；token 只在父进程 |

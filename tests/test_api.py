@@ -11,6 +11,7 @@ from lofri.llm.client import ScriptedLLM, default_demo_script
 from lofri.server.app import create_app
 from lofri.service.thread_service import ThreadService
 from lofri.store import Database, apply_migrations
+from lofri.tools.runtime import execute_tool
 
 
 @pytest.fixture()
@@ -185,6 +186,41 @@ def test_review_endpoint(
     detail = client.get(f"/api/v1/threads/{thread_id}").json()
     assert detail["title"] == "PR review: main...feature"
     assert "main...feature" in str(detail["input"]["goal"])
+
+
+def test_github_review_dry_run(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    thread_id = _create_thread(client)
+    execute_tool(
+        service,
+        thread_id,
+        None,
+        "review_submit",
+        {
+            "verdict": "comment",
+            "summary": "looks fine",
+            "comments": [],
+            "test_suggestions": [],
+        },
+    )
+    response = client.post(
+        "/api/v1/github/review",
+        json={
+            "thread_id": thread_id,
+            "repo": "owner/repo",
+            "pr": 3,
+            "inline": False,
+            "dry_run": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["dry_run"] is True
+    assert body["event"] == "COMMENT"
+    assert body["payload"]["event"] == "COMMENT"
 
 
 def test_approval_endpoints(

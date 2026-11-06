@@ -104,6 +104,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Head ref for diff/log, default HEAD.",
                     },
+                    "path": {
+                        "type": "string",
+                        "description": "Optional file path filter for diff/log.",
+                    },
                 },
                 "required": ["action"],
             },
@@ -193,6 +197,14 @@ def _safe_ref(value: Any) -> str:
     if ref.startswith("-") or not _REF_RE.match(ref):
         raise ToolError(f"invalid git ref: {ref!r}")
     return ref
+
+
+def _git_path_args(workspace: Path, value: Any) -> list[str]:
+    raw = str(value or "").strip()
+    if not raw:
+        return []
+    target = _resolve(workspace, raw)
+    return ["--", target.relative_to(workspace).as_posix()]
 
 
 def _sandbox_for(service: ThreadService, thread_id: str) -> Any:
@@ -390,8 +402,9 @@ def execute_tool(
             base_ref = _safe_ref(args.get("base"))
             head_ref = _safe_ref(args.get("head")) or "HEAD"
             ref_args = [f"{base_ref}...{head_ref}"] if base_ref else []
+            path_args = _git_path_args(workspace, args.get("path"))
             result = sandbox.run(
-                base + ["diff", *ref_args],
+                base + ["diff", *ref_args, *path_args],
                 cwd=workspace,
                 timeout_s=60,
                 allow_network=allow_network,
@@ -401,8 +414,9 @@ def execute_tool(
             base_ref = _safe_ref(args.get("base"))
             head_ref = _safe_ref(args.get("head")) or "HEAD"
             ref_args = [f"{base_ref}..{head_ref}"] if base_ref else []
+            path_args = _git_path_args(workspace, args.get("path"))
             result = sandbox.run(
-                base + ["log", "--oneline", "-n", "10", *ref_args],
+                base + ["log", "--oneline", "-n", "10", *ref_args, *path_args],
                 cwd=workspace,
                 timeout_s=60,
                 allow_network=allow_network,

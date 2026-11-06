@@ -17,6 +17,7 @@ from lofri import __version__
 from lofri.config import Settings, get_settings
 from lofri.errors import ConflictError, LofriError, NotFoundError
 from lofri.events.models import Event
+from lofri.github import GitHubError, publish_review
 from lofri.llm.client import LLMError, build_llm
 from lofri.llm.discovery import fetch_models, load_cached, save_cache
 from lofri.llm.registry import (
@@ -37,6 +38,8 @@ from lofri.server.schemas import (
     DecideApprovalRequest,
     DecideApprovalResponse,
     EventOut,
+    GitHubReviewRequest,
+    GitHubReviewResponse,
     HealthOut,
     LlmInfoOut,
     MessageOut,
@@ -327,6 +330,34 @@ def create_app(
             head=payload.head,
             run_state=run_state,
             run_error=run_error,
+        )
+
+    # ------------------------------------------------------------------ github
+    @api.post("/github/review", response_model=GitHubReviewResponse)
+    def github_review(payload: GitHubReviewRequest) -> GitHubReviewResponse:
+        try:
+            result = publish_review(
+                thread_service,
+                thread_id=payload.thread_id,
+                repo=payload.repo,
+                pr_number=payload.pr,
+                inline=payload.inline,
+                dry_run=payload.dry_run,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except GitHubError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except LofriError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return GitHubReviewResponse(
+            ok=bool(result.get("ok")),
+            dry_run=bool(result.get("dry_run")),
+            url=str(result.get("url")),
+            event=result.get("event"),
+            review_id=result.get("review_id"),
+            state=result.get("state"),
+            payload=result.get("payload"),
         )
 
     # ------------------------------------------------------------------- threads

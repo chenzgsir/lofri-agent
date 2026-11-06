@@ -14,8 +14,10 @@
 | 结构化评审 | 新增 `review_submit` 工具：verdict / 分级 comments / test_suggestions → 自动生成 `review.json` + `review.md` 两个 artifact | `lofri/tools/runtime.py` |
 | git 工具 | `git diff/log` 支持 `base...head` / `base..head`，ref 校验防参数注入 | `lofri/tools/runtime.py` |
 | CLI | `lofri review <project> --base --head --focus` 创建评审线程 | `lofri/cli.py` |
-| API | `POST /review`（创建 + 可选自动运行）；`GET /artifacts/{id}/text` 文本预览 | `lofri/server/app.py` |
-| UI | 新增"预评审"页；任务详情按 verdict/级别/文件行号渲染结构化评审卡片；产物支持预览 | `web/src/views/Review.vue`、`ThreadDetail.vue` |
+| API | `POST /review`（创建 + 可选自动运行）；`POST /github/review`（dry-run/发布）；`GET /artifacts/{id}/text` 文本预览 | `lofri/server/app.py` |
+| GitHub 发布 | 读取 `review.json` → PR Review payload（verdict→APPROVE/REQUEST_CHANGES/COMMENT，可选行内 comments）；`GITHUB_TOKEN` 只在父进程；默认 dry-run | `lofri/github.py`、`lofri/cli.py` |
+| UI | 新增"预评审"页；任务详情渲染结构化评审卡片 + "发布到 GitHub"卡片（预览/发布）；产物支持预览 | `web/src/views/Review.vue`、`ThreadDetail.vue` |
+| 大 diff | `git diff/log` 支持 `path` 过滤；沙箱结果带 `truncated`，评审提示按文件读取 | `lofri/tools/runtime.py`、`sandbox/backends.py` |
 | 运行时修复 | 审批恢复沿用原 `max_steps/mode/provider/model`；LLM 429/5xx 重试；Worker 超时 30s→120/180s | `server/runs.py`、`llm/client.py`、`config.py` |
 
 **实测证据（真实模型 + 真实审批 + 真实 git 仓库）**
@@ -29,14 +31,15 @@
   - major：测试覆盖不足（空列表/单元素/负数/浮点/生成器）
   - minor：缺少 docstring/类型提示
   - 测试阶段 `python -m pytest -q test_calc.py` 触发审批并获准，走 `local` 沙箱
-- 截图：`docs/screenshots/review.png`（发起页）、`docs/screenshots/review-result.png`（结构化结果）。
-- 测试：**93 passed**；ruff、mypy 全绿。
+- 截图：`docs/screenshots/review.png`（发起页）、`docs/screenshots/review-result.png`（结构化结果）、`docs/screenshots/github-publish.png`（发布卡片）。
+- GitHub 发布：API/CLI dry-run 已验证（`repo=example/repo, pr=7` → `event=REQUEST_CHANGES`，payload 含完整 body）；真实 POST 路径已实现，但**本机未配置 GITHUB_TOKEN，未对真实 GitHub 仓库执行**。
+- 测试：**99 passed**；ruff、mypy 全绿。
 
 **当前边界**
 
-1. 评审结果写到仓库根目录 `review.md`，尚未回写 GitHub/GitLab Review API；`comment` 行号映射也未做。
-2. 还没有多 PR 队列/批量评审；一次一个 Thread。
-3. 评审质量依赖模型与 diff 大小；超大 diff 目前直接进上下文（未做摘要/分片）。
+1. GitHub 真实发布需要 `GITHUB_TOKEN`；行内评论要求 line 落在 diff hunk 内，落在外部会 422（默认关闭行内，仅提交 summary body）。
+2. 评审结果写到仓库根目录 `review.json/review.md`，尚未自动清理/归档到 `.lofri/reviews/`。
+3. 大 diff 只有单文件 `path` 过滤，还没有自动分片/摘要；一次一个 Thread。
 4. 示例仓库是本地 `main...feature`；真实 PR 需要先把仓库拉到本地。
 5. 429 重试是固定 3 次/退避，没有全局供应商级熔断。
 

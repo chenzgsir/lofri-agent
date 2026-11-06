@@ -73,6 +73,16 @@ export interface ReviewArtifact {
   test_suggestions: string[];
 }
 
+export interface GitHubReviewResult {
+  ok: boolean;
+  dry_run: boolean;
+  url: string;
+  event?: string | null;
+  review_id?: number | null;
+  state?: string | null;
+  payload?: Record<string, unknown> | null;
+}
+
 export interface Health {
   status: string;
   version: string;
@@ -289,6 +299,17 @@ export const api = {
     }),
   testLlm: () => request<TestLlmResult>("/llm/test", { method: "POST" }),
   artifactText: (id: string) => request<ArtifactText>(`/artifacts/${id}/text`),
+  publishGithubReview: (payload: {
+    thread_id: string;
+    repo: string;
+    pr: number;
+    inline?: boolean;
+    dry_run?: boolean;
+  }) =>
+    request<GitHubReviewResult>("/github/review", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };
 
 export interface StreamHandlers {

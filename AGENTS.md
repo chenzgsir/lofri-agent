@@ -46,6 +46,7 @@ uv run lofri worktree create --project lofri --branch issue/xxx --name lofri-iss
 uv run lofri implement --project lofri-issue-xxx --issue-file issue.md
 uv run lofri audit export -o audit.jsonl
 uv run lofri backup -o lofri-backup.db --force
+uv run lofri eval
 ```
 
 ## 目录约定

@@ -72,7 +72,7 @@ uv run lofri web
 
 ## v0.2 退出标准
 
-- [ ] 质量门全绿（109 tests）
+- [ ] 质量门全绿（123 tests）
 - [ ] 上述 1–3 必跑通；4 必跑通；5–7 至少各验证一次 dry-run/本地
 - [ ] 无 `FAIL` selfcheck 项
 - [ ] README/进度/文档与实现一致

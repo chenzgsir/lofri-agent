@@ -16,7 +16,9 @@ DEFAULT_CAPABILITIES = frozenset({"fs.read", "fs.write", "vcs.read", "vcs.write"
 TOOL_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "fs_read": ("fs.read",),
     "fs_list": ("fs.read",),
+    "fs_search": ("fs.read",),
     "fs_write": ("fs.write",),
+    "fs_edit": ("fs.write",),
     "finish": (),
     "review_submit": (),
     "shell_exec": ("exec",),
@@ -26,7 +28,9 @@ TOOL_CAPABILITIES: dict[str, tuple[str, ...]] = {
 TOOL_RISK: dict[str, str] = {
     "fs_read": "read",
     "fs_list": "read",
+    "fs_search": "read",
     "fs_write": "write",
+    "fs_edit": "write",
     "finish": "none",
     "review_submit": "none",
     "shell_exec": "exec",
@@ -85,7 +89,14 @@ def evaluate(tool: str, args: dict[str, Any], policy: dict[str, Any] | None = No
         if capability not in capabilities:
             return _deny(f"capability not granted: {capability}", risk)
 
-    if tool == "finish" or tool in {"fs_read", "fs_list", "fs_write", "review_submit"}:
+    if tool == "finish" or tool in {
+        "fs_read",
+        "fs_list",
+        "fs_search",
+        "fs_write",
+        "fs_edit",
+        "review_submit",
+    }:
         return ToolDecision(kind="allow", risk=risk)
 
     if tool == "shell_exec":

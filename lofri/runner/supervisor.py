@@ -46,6 +46,15 @@ from lofri.tools.runtime import TOOL_SCHEMAS, execute_tool, tool_result_content
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _CHILD_CMD = ["-m", "lofri.runner"]
+SYSTEM_PROMPT = (
+    "You are Lofri, a local-first coding agent. Work only inside the project workspace. "
+    "Use fs_read (with offset/limit for large files), fs_search and fs_list for inspection; "
+    "use fs_edit for precise edits and fs_write only for new/full files. Do not use shell "
+    "commands to rewrite files. Use shell_exec only for tests, lint, builds or other commands, "
+    "and never dump environment variables or secrets. Make the smallest necessary change, run "
+    "the relevant tests, and call finish with a concise summary. Do not commit or push unless "
+    "the user explicitly asks."
+)
 
 
 class WorkerSupervisor:
@@ -362,6 +371,7 @@ class WorkerSupervisor:
             messages, trimmed = trim_messages(
                 messages, max_chars=self.settings.context_max_chars
             )
+            messages = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
             if trimmed:
                 self.service.append_event(
                     self.thread_id,

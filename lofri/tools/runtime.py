@@ -33,10 +33,23 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "fs_read",
-            "description": "Read a UTF-8 text file inside the project workspace.",
+            "description": "Read a UTF-8 file inside the project workspace; optional line range.",
             "parameters": {
                 "type": "object",
-                "properties": {"path": {"type": "string", "description": "Relative path."}},
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path."},
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based start line (optional).",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2000,
+                        "description": "Max lines to return (optional).",
+                    },
+                },
                 "required": ["path"],
             },
         },
@@ -65,6 +78,38 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {"path": {"type": "string", "default": "."}},
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fs_search",
+            "description": "Search text/regex under a workspace path; returns file/line/text.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string", "description": "Optional file/dir path."},
+                    "max_results": {"type": "integer", "minimum": 1, "maximum": 200},
+                },
+                "required": ["pattern"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fs_edit",
+            "description": "Replace an exact unique string in a workspace file (precise edit).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_string": {"type": "string"},
+                    "new_string": {"type": "string"},
+                },
+                "required": ["path", "old_string", "new_string"],
             },
         },
     },
@@ -342,6 +387,22 @@ def execute_tool(
         if not target.is_file():
             return {"ok": False, "error": f"file not found: {path}"}
         data = target.read_bytes()
+        offset = args.get("offset")
+        limit = args.get("limit")
+        if offset is not None or limit is not None:
+            start = max(int(offset or 1) - 1, 0)
+            count = min(max(int(limit or 200), 1), 2000)
+            lines = data.decode("utf-8", errors="replace").splitlines(keepends=True)
+            chunk = "".join(lines[start : start + count])
+            return {
+                "ok": True,
+                "path": target.relative_to(workspace).as_posix(),
+                "content": chunk[:MAX_READ_BYTES],
+                "start_line": start + 1,
+                "end_line": min(start + count, len(lines)),
+                "total_lines": len(lines),
+                "truncated": start + count < len(lines),
+            }
         truncated = len(data) > MAX_READ_BYTES
         text = data[:MAX_READ_BYTES].decode("utf-8", errors="replace")
         return {
@@ -375,6 +436,79 @@ def execute_tool(
             if item.is_file()
         )[:MAX_LIST_ENTRIES]
         return {"ok": True, "path": path, "files": entries}
+
+    if name == "fs_search":
+        pattern = str(args.get("pattern", ""))
+        if not pattern:
+            raise ToolError("pattern is required")
+        try:
+            regex = re.compile(pattern)
+        except re.error as exc:
+            raise ToolError(f"invalid regex: {exc}") from exc
+        root = _resolve(workspace, str(args.get("path") or "."))
+        max_results = min(max(int(args.get("max_results") or 50), 1), 200)
+        skip = {".git", ".venv", "node_modules", "__pycache__", "dist", ".mypy_cache"}
+        matches: list[dict[str, Any]] = []
+        files = [root] if root.is_file() else sorted(root.rglob("*"))
+        truncated = False
+        for candidate in files:
+            if not candidate.is_file() or skip.intersection(candidate.parts):
+                continue
+            try:
+                raw = candidate.read_bytes()[:MAX_READ_BYTES]
+                if b"\x00" in raw:
+                    continue
+                text = raw.decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            for number, line in enumerate(text.splitlines(), start=1):
+                if regex.search(line):
+                    matches.append(
+                        {
+                            "file": candidate.relative_to(workspace).as_posix(),
+                            "line": number,
+                            "text": line[:500],
+                        }
+                    )
+                    if len(matches) >= max_results:
+                        truncated = True
+                        break
+            if truncated:
+                break
+        return {"ok": True, "matches": matches, "truncated": truncated}
+
+    if name == "fs_edit":
+        path = str(args.get("path", ""))
+        old = str(args.get("old_string", ""))
+        new = str(args.get("new_string", ""))
+        if not old:
+            raise ToolError("old_string is required")
+        target = _resolve(workspace, path)
+        if not target.is_file():
+            return {"ok": False, "error": f"file not found: {path}"}
+        current = target.read_text(encoding="utf-8", errors="replace")
+        occurrences = current.count(old)
+        if occurrences == 0:
+            return {"ok": False, "error": "old_string not found"}
+        if occurrences > 1:
+            return {
+                "ok": False,
+                "error": f"old_string is not unique ({occurrences} matches); add more context",
+            }
+        updated = current.replace(old, new, 1)
+        encoded = updated.encode("utf-8")
+        if len(encoded) > MAX_WRITE_BYTES:
+            raise ToolError(f"content too large ({len(encoded)} bytes)")
+        target.write_bytes(encoded)
+        relative = target.relative_to(workspace).as_posix()
+        artifact_id = service.write_artifact(thread_id, step_id, relative, updated)
+        return {
+            "ok": True,
+            "path": relative,
+            "replacements": 1,
+            "bytes": len(encoded),
+            "artifact_id": artifact_id,
+        }
 
     if name == "shell_exec":
         command = str(args.get("command", ""))

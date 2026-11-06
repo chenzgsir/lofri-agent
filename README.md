@@ -2,7 +2,7 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5 + M7 + M8 + M9（v0.2）+ M9b/M10/M11 基础**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、PR 预评审（GitHub Review）、MCP Client（stdio）、GitHub Webhook、自检/验收、Issue→PR + worktree 隔离、审计导出/备份、离线交付脚本。
+> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5 + M7 + M8 + M9（v0.2）+ M9b/M10/M11 基础 + 首次 Dogfood（PR #2）**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、PR 预评审（GitHub Review）、MCP Client（stdio）、GitHub Webhook、自检/验收、Issue→PR + worktree、黄金任务集、审计/备份/离线交付。
 > 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 验收：[docs/acceptance.md](./docs/acceptance.md) ｜ Issue→PR：[docs/issue-to-pr.md](./docs/issue-to-pr.md) ｜ 审计：[docs/audit.md](./docs/audit.md) ｜ 离线：[docs/offline.md](./docs/offline.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ MCP：[docs/mcp.md](./docs/mcp.md) ｜ Webhook：[docs/webhooks.md](./docs/webhooks.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
@@ -160,6 +160,7 @@ export LOFRI_LLM_MODEL=my-model
 | `lofri github review <thread-id> --repo owner/name --pr N [--post] [--inline]` | 预览（默认 dry-run）或发布 PR Review |
 | `lofri mcp [--discover]` | 查看 MCP 配置 / 拉起 server 列出工具 |
 | `lofri selfcheck` | v0.2 环境/能力自检（FAIL 退出 1） |
+| `lofri eval` | 确定性黄金任务集（fs/approval/review/mcp） |
 | `lofri webhook prune [--days N]` | 清理旧 webhook delivery |
 | `lofri worktree create --project P --branch B [--name N]` | 创建隔离 worktree 并注册项目 |
 | `lofri implement --project P --issue-file issue.md` | 创建 Issue→PR 实现任务 |

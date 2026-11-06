@@ -2,7 +2,7 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5 + M7 + M8 + M9（v0.2）+ M9b/M10/M11 基础 + 首次 Dogfood（PR #2）**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、PR 预评审（GitHub Review）、MCP Client（stdio）、GitHub Webhook、自检/验收、Issue→PR + worktree、黄金任务集、审计/备份/离线交付。
+> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5 + M7 + M8 + M9（v0.2）+ M9b/M10/M11 基础 + 首次 Dogfood（PR #2）**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、PR 预评审（GitHub Review）、MCP Client（stdio）、GitHub Webhook、自检/验收、Issue→PR + worktree、黄金任务集、审计/备份、**离线安装（wheelhouse 实测）**。
 > 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 验收：[docs/acceptance.md](./docs/acceptance.md) ｜ Issue→PR：[docs/issue-to-pr.md](./docs/issue-to-pr.md) ｜ 审计：[docs/audit.md](./docs/audit.md) ｜ 离线：[docs/offline.md](./docs/offline.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ MCP：[docs/mcp.md](./docs/mcp.md) ｜ Webhook：[docs/webhooks.md](./docs/webhooks.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始

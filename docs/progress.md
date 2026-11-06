@@ -51,9 +51,9 @@
 
 **验证**
 
-- `uv build` 成功生成 sdist/wheel（本地）。
 - 本地 `.ui-home` 实跑：`audit export` 导出 13 个线程；`backup` 生成 589KB DB。
-- 测试新增 snapshot/backup；全量 **116 passed**，ruff/mypy 全绿。
+- **离线安装实测**：wheelhouse + `pip install --no-index` 成功，安装后的 `lofri --help/selfcheck` 可运行；期间发现缺少运行时 `httpx` 依赖已修复（`pyproject.toml` + `uv.lock`）。
+- 测试新增 snapshot/backup；全量 **123 passed**，ruff/mypy 全绿。
 - CI 未在 GitHub Actions 上实际跑过（尚未 push 触发验证）。
 
 **边界**

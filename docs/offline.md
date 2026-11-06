@@ -61,6 +61,13 @@ lofri web --host 0.0.0.0 --port 8420
   ```
 - 迁移只前进；跨版本回退数据库需恢复备份，不支持降级 SQL。
 
+## 已验证（2026-11-06）
+
+- 本地构建 wheelhouse（52+ wheels）+ sdist/wheel，创建全新 Python 3.13 venv；
+- `pip install --no-index --find-links wheels lofri` 成功；
+- 安装后的 `lofri --help` / `lofri selfcheck` 可运行（schema v3，UI WARN 因指向的 dist 未存在）。
+- 验证中发现并修复：运行时 `lofri/llm/discovery.py` 依赖 `httpx`，原先只在 dev 依赖中；已加入 `pyproject.toml` 运行时依赖。
+
 ## 已知缺口
 
 - wheel 尚未内嵌前端产物；当前用 `LOFRI_WEB_DIST` 指向离线目录。

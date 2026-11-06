@@ -24,7 +24,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from lofri.config import get_settings
+from lofri.config import Settings, get_settings
 from lofri.errors import (
     ConflictError,
     LeaseLost,
@@ -37,6 +37,8 @@ from lofri.errors import (
 from lofri.events.models import EventType
 from lofri.ids import new_id
 from lofri.llm.client import LLMClient, build_llm
+from lofri.mcp_client import MCPManager, MCPTool, load_mcp_config
+from lofri.service.policy import ToolDecision
 from lofri.service.state_machine import TERMINAL
 from lofri.service.thread_service import ThreadService
 from lofri.tools.runtime import TOOL_SCHEMAS, execute_tool, tool_result_content
@@ -64,6 +66,7 @@ class WorkerSupervisor:
         python: str | None = None,
         cwd: Path | None = None,
         owner: str | None = None,
+        settings: Settings | None = None,
     ) -> None:
         self.service = service
         self.thread_id = thread_id
@@ -76,12 +79,15 @@ class WorkerSupervisor:
         self.lease_ttl_s = lease_ttl_s
         self.mode = mode
         self.max_steps = max_steps
+        self.settings = settings or get_settings()
         if llm is None and mode == "agent":
-            llm = build_llm(get_settings())
+            llm = build_llm(self.settings)
         self.llm = llm
         self.python = python or sys.executable
         self.cwd = cwd or REPO_ROOT
         self.owner = owner or new_id("run")
+        self._mcp: MCPManager | None = None
+        self._tool_schemas: list[dict[str, Any]] = list(TOOL_SCHEMAS)
 
         self._proc: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str | None] = queue.Queue()
@@ -109,6 +115,7 @@ class WorkerSupervisor:
         if status != "PENDING":
             raise ConflictError(f"thread is {status}; run `lofri recover --force` first")
 
+        self._start_mcp()
         if not self.service.claim(self.thread_id, self.owner, ttl_s=self.lease_ttl_s):
             raise ConflictError("another worker holds the lease")
 
@@ -164,6 +171,79 @@ class WorkerSupervisor:
             status_text = thread["status"] if thread is not None else "missing"
             raise WorkerError(f"worker exited without completing the thread (status={status_text})")
         return "COMPLETED"
+
+    def _start_mcp(self) -> None:
+        configs = load_mcp_config(self.settings.home)
+        if not configs:
+            return
+        manager = MCPManager(configs)
+        manager.start()
+        self._mcp = manager
+        self._tool_schemas = [*TOOL_SCHEMAS, *manager.schemas()]
+
+    def _exec_mcp_tool(
+        self,
+        tool: MCPTool,
+        args: dict[str, Any],
+        step_id: str | None,
+        tool_call_id: str | None,
+    ) -> dict[str, Any]:
+        existing = self.service.get_tool_call(tool_call_id)
+        if existing is not None and existing["status"] == "denied":
+            denied = {"ok": False, "error": "denied by user"}
+            return {
+                "result": denied,
+                "message": {
+                    "role": "tool",
+                    "content": tool_result_content(denied),
+                    "tool_call_id": tool_call_id,
+                },
+            }
+        approved = existing is not None and existing["status"] == "approved"
+        if not approved and tool.requires_approval:
+            decision = ToolDecision(
+                kind="approval",
+                risk="external",
+                reason=f"MCP tool {tool.server}/{tool.name} requires approval",
+            )
+            approval_id = self.service.park_tool_call(
+                self.thread_id,
+                step_id,
+                tool.openai_name,
+                args,
+                tool_call_id,
+                decision,
+            )
+            raise WorkerParked(approval_id)
+        if self._mcp is None:
+            raise WorkerError("MCP manager is not running")
+        result = self._mcp.call_tool(tool, args)
+        self.service.record_tool_result(
+            self.thread_id,
+            tool_call_id,
+            tool.openai_name,
+            args,
+            "external",
+            result,
+        )
+        message = self.service.append_message(
+            self.thread_id,
+            role="tool",
+            content=tool_result_content(result),
+            tool_call_id=tool_call_id,
+        )
+        self.service.append_event(
+            self.thread_id,
+            EventType.TOOL_CALL_RESULT,
+            actor="supervisor",
+            step_id=step_id,
+            payload={
+                "tool": tool.openai_name,
+                "ok": result.get("ok", True),
+                "sandbox": f"mcp:{tool.server}",
+            },
+        )
+        return {"result": result, "message": message}
 
     def _spawn(self) -> None:
         command = [self.python, *_CHILD_CMD, "--thread", self.thread_id, "--mode", self.mode]
@@ -239,7 +319,7 @@ class WorkerSupervisor:
                 "max_steps": self.max_steps,
                 "mode": self.mode,
                 "messages": self.service.list_messages(self.thread_id),
-                "tools": TOOL_SCHEMAS if self.mode == "agent" else [],
+                "tools": self._tool_schemas if self.mode == "agent" else [],
             }
         if method == "step.begin":
             step_id, attempt = self.service.begin_step(
@@ -285,7 +365,7 @@ class WorkerSupervisor:
                 step_id=llm_step_id,
                 payload={"model": self.llm.model, "messages": len(messages)},
             )
-            response = self.llm.chat(messages, TOOL_SCHEMAS)
+            response = self.llm.chat(messages, self._tool_schemas)
             self.service.append_message(
                 self.thread_id,
                 role="assistant",
@@ -318,6 +398,9 @@ class WorkerSupervisor:
                 raise RpcError("tool args must be an object")
             tool_call_id = params.get("tool_call_id")
             tool_step_id = params.get("step_id")
+            mcp_tool = self._mcp.resolve(tool_name) if self._mcp is not None else None
+            if mcp_tool is not None:
+                return self._exec_mcp_tool(mcp_tool, args, tool_step_id, tool_call_id)
             existing = self.service.get_tool_call(tool_call_id)
             if existing is not None and existing["status"] == "denied":
                 denied = {"ok": False, "error": "denied by user"}
@@ -474,24 +557,26 @@ class WorkerSupervisor:
 
     def _cleanup(self) -> None:
         proc = self._proc
-        if proc is None:
-            return
-        if proc.poll() is None:
-            self._kill()
-        if not self._exit_recorded:
-            self._exit_recorded = True
-            if self._exit_code is None:
-                self._exit_code = proc.poll()
-            self._append_event(
-                EventType.WORKER_EXITED,
-                {
-                    "exit_code": self._exit_code,
-                    "stderr": list(self._stderr)[-5:],
-                    "reason": "supervisor_cleanup",
-                },
-            )
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            close = getattr(stream, "close", None)
-            if close is not None:
-                with suppress(OSError):
-                    close()
+        if proc is not None:
+            if proc.poll() is None:
+                self._kill()
+            if not self._exit_recorded:
+                self._exit_recorded = True
+                if self._exit_code is None:
+                    self._exit_code = proc.poll()
+                self._append_event(
+                    EventType.WORKER_EXITED,
+                    {
+                        "exit_code": self._exit_code,
+                        "stderr": list(self._stderr)[-5:],
+                        "reason": "supervisor_cleanup",
+                    },
+                )
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                close = getattr(stream, "close", None)
+                if close is not None:
+                    with suppress(OSError):
+                        close()
+        if self._mcp is not None:
+            self._mcp.stop()
+            self._mcp = None

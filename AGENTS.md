@@ -39,6 +39,7 @@ uv run lofri sandbox
 uv run lofri project set demo --sandbox os --trust trusted
 uv run lofri review --project demo --base main --head feature
 uv run lofri github review <thread-id> --repo owner/name --pr 1   # dry-run
+uv run lofri mcp --discover
 ```
 
 ## 目录约定
@@ -49,6 +50,7 @@ uv run lofri github review <thread-id> --repo owner/name --pr 1   # dry-run
 - `lofri/rpc/`：父 ↔ 子 JSONL RPC 帧
 - `lofri/runner/`：`supervisor.py`（父进程：租约/心跳/超时/RPC 分发）、`worker_main.py`（子进程：ReAct/Fake 执行）、`fake.py`（进程内测试用）
 - `lofri/sandbox/`：Sandbox 接口 + local / OS(bwrap, Seatbelt) / Docker 后端；`resolve_sandbox` 负责信任等级与 fail-closed
+- `lofri/mcp_client.py`：MCP stdio Client（官方 SDK 2.x）；配置 `<LOFRI_HOME>/mcp.json`，工具前缀 `mcp_<server>_<tool>`
 - `lofri/server/`：FastAPI REST + SSE + 静态 UI 托管；`runs.py` 管理后台 Runner 线程
 - `web/`：Vue3 + Naive UI 前端（pnpm；只调用 `/api/v1`，不直连 DB/子进程）
 - `lofri/events/`：事件类型与信封

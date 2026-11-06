@@ -2,6 +2,43 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-06 · M7 MCP Client（stdio）完成
+
+**目标**：按 v0.2 计划接入外部 MCP Server，工具权限/审批/审计与内置工具一致。
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| MCP Client | 官方 `mcp` SDK 2.x；后台 event loop + stdio 持久 session；发现/调用工具 | `lofri/mcp_client.py` |
+| 配置 | `<LOFRI_HOME>/mcp.json`：name/command/args/env/cwd/tools/approval；loader 容错 BOM | `load_mcp_config` |
+| 工具命名 | `mcp_<server>_<tool>`（provider-safe）；allowlist；描述按不可信处理 | `MCPTool.schema` |
+| Supervisor 集成 | bootstrap 注入 MCP schemas；`tool.exec` 路由到 MCP；默认需审批；结果落 `tool_calls`/事件 `sandbox=mcp:<server>` | `lofri/runner/supervisor.py` |
+| CLI | `lofri mcp`（配置）、`lofri mcp --discover`（拉起并列出工具） | `lofri/cli.py` |
+| 文档 | 新增 [docs/mcp.md](./mcp.md) | — |
+
+**验证**
+
+- 测试：MCP manager 发现/调用、配置加载/非法 JSON、supervisor + scripted LLM 调 MCP 工具；全量 **104 passed**，ruff/mypy 全绿。
+- **真实模型**：`deepseek-v4.1-flash` 任务 `COMPLETED`（4 步，2454 tokens），调用 `mcp_demo_add(2,3)`：
+  工具结果 `{"ok":true,"content":"5","structured":{"result":5}}`，事件 `tool_call.result.sandbox=mcp:demo`。
+- 本地配置：`.ui-home/mcp.json` 指向 `tests/fixtures/mcp_demo_server.py`（`approval=false`，仅 demo）。
+
+**边界**
+
+1. 只支持 stdio；Streamable HTTP/SSE 未接。
+2. 无重连/健康检查/连接池；每个 Thread 启停一次。
+3. 只做 tools，无 resource/prompt/sampling。
+4. 无 UI 配置入口（JSON + CLI）；approval 默认 true，demo 才关。
+5. MCP server 的 command 属于本地代码执行，配置本身必须可信。
+
+**下一步**
+
+- v0.2 收尾：Source/Webhook（GitHub PR 事件触发）、MCP HTTP 传输、演示脚本与验收清单。
+- 或者进入 v0.3：Issue→PR 自举、多 Agent、上下文压缩。
+
+---
+
 ## 2026-11-06 · M5 PR 预评审端到端跑通
 
 **目标**：v0.2 首个真实场景——对分支 diff 做结构化评审，产出可用的 `review.md`。

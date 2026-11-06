@@ -2,8 +2,8 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、**PR 预评审（结构化 review.json → GitHub Review dry-run/发布）**。
-> 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ LLM 厂商：[docs/llm-providers.md](./docs/llm-providers.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
+> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5 + M7**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、PR 预评审（GitHub Review）、**MCP Client（stdio）**。
+> 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ MCP：[docs/mcp.md](./docs/mcp.md) ｜ LLM 厂商：[docs/llm-providers.md](./docs/llm-providers.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
 
@@ -84,6 +84,25 @@ uv run lofri project set demo --sandbox docker --trust untrusted --image python:
 
 信任等级：`dev`（默认，local 允许）/ `trusted`（禁止 local，优先 os）/ `untrusted`（必须 docker）。配置的后端不可用时 **fail-closed**，不会静默降级。详见 [docs/sandbox.md](./docs/sandbox.md)。
 
+## MCP Client
+
+支持外部 MCP Server（stdio）。配置在 `<LOFRI_HOME>/mcp.json`，工具以 `mcp_<server>_<tool>` 暴露给模型，默认需要审批：
+
+```json
+{
+  "servers": [
+    {"name": "demo", "command": "python", "args": ["server.py"], "tools": ["add"], "approval": true}
+  ]
+}
+```
+
+```bash
+uv run lofri mcp              # 查看配置
+uv run lofri mcp --discover   # 拉起 server 并列出工具
+```
+
+详见 [docs/mcp.md](./docs/mcp.md)。MCP server 的 `command` 属于本地代码执行，只使用可信配置。
+
 ## 支持的 LLM 厂商
 
 内置 **19 个厂商/入口**：OpenAI、Anthropic、DeepSeek、Google Gemini、Groq、Mistral、xAI、Moonshot/Kimi、Qwen、GLM、SiliconFlow、OpenRouter、**OpenCode Go**、Together、Fireworks、Ollama、vLLM、LM Studio、Azure OpenAI，另支持 `custom`（任意 OpenAI 兼容端点）与 `scripted`（离线演示）。
@@ -125,6 +144,7 @@ export LOFRI_LLM_MODEL=my-model
 | `lofri submit <title> --project <name> [--input <text>]` | 提交任务（Thread） |
 | `lofri review --project <name> [--base] [--head] [--focus]` | 创建 PR 预评审线程 |
 | `lofri github review <thread-id> --repo owner/name --pr N [--post] [--inline]` | 预览（默认 dry-run）或发布 PR Review |
+| `lofri mcp [--discover]` | 查看 MCP 配置 / 拉起 server 列出工具 |
 | `lofri run <thread-id> [--max-steps N] [--crash-after N]` | LLM Agent 循环；`--crash-after` 让 Worker 真实硬退出；`--fake` 回退 3 步假 Worker |
 | `lofri approvals [--status pending]` | 查看待审批/历史审批 |
 | `lofri approve <approval-id> [--reject] [--reason]` | 批准或拒绝高风险工具调用 |

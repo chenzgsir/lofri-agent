@@ -72,3 +72,4 @@
 | 2026-11-06 | M3.1：沙箱复用系统 bwrap/Seatbelt/Docker CLI，不自研内核隔离；Docker 保持可选 | OS/Docker 已有成熟边界；自研 microVM 成本高且 MVP 不需要 |
 | 2026-11-06 | M5：PR 预评审复用系统 git CLI + 现有 Agent 循环/审批/沙箱，不引入 review 框架或 GitHub SDK | 场景先用本地 diff 验证；GitHub Review API 用标准库 urllib 直连 |
 | 2026-11-06 | M5.1：GitHub Review 发布不引入 PyGithub/octokit，复用标准库 urllib + 结构化 review.json | 只有两个端点（reviews/POST），依赖越少越好；token 只在父进程 |
+| 2026-11-06 | M7：MCP Client 复用官方 `mcp` Python SDK 2.x（ClientSession + stdio_client），不自写 JSON-RPC | 协议/版本协商交给 SDK；Lofri 只做配置、命名、审批与审计 |

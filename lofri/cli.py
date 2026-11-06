@@ -304,6 +304,7 @@ def run(
             mode=mode,
             max_steps=max_steps,
             llm=llm,
+            settings=settings,
         )
         try:
             status = supervisor.run()
@@ -697,6 +698,40 @@ def web(
 
         webbrowser.open(url)
     uvicorn.run(application, host=host, port=port, log_level="info")
+
+
+@app.command()
+def mcp(
+    discover: bool = typer.Option(False, "--discover", help="Start servers and list tools."),
+) -> None:
+    """Show configured MCP servers (from <LOFRI_HOME>/mcp.json)."""
+    from lofri.mcp_client import MCPManager, load_mcp_config
+
+    settings = get_settings()
+    try:
+        configs = load_mcp_config(settings.home)
+    except LofriError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if not configs:
+        typer.echo(f"no MCP servers configured ({settings.home / 'mcp.json'})")
+        return
+    for config in configs:
+        mode = "all" if config.tools is None else ",".join(config.tools)
+        typer.echo(
+            f"{config.name:<16} approval={config.approval} tools={mode} "
+            f"command={config.command} {' '.join(config.args)}"
+        )
+    if not discover:
+        return
+    manager = MCPManager(configs).start()
+    try:
+        for tool in manager.tools:
+            typer.echo(f"  tool {tool.openai_name}  requires_approval={tool.requires_approval}")
+        for name, error in manager.errors.items():
+            typer.echo(f"  server {name} error: {error}", err=True)
+    finally:
+        manager.stop()
 
 
 @app.command()

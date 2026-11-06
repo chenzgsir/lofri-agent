@@ -102,6 +102,7 @@ class RunManager:
                 timeout_s=max(self.settings.worker_timeout_s, 180.0),
                 lease_ttl_s=self.settings.lease_ttl_s,
                 llm=llm,
+                settings=self.settings,
             )
             status = supervisor.run()
             record.state = "waiting_approval" if status == "WAITING_APPROVAL" else "completed"

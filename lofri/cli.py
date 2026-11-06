@@ -254,7 +254,7 @@ def run(
     model: str | None = typer.Option(None, "--model", help="Override model id."),
     heartbeat: float = typer.Option(5.0, "--heartbeat", help="Worker ping interval (seconds)."),
     timeout: float = typer.Option(
-        30.0, "--timeout", help="Kill worker after inactivity (seconds)."
+        120.0, "--timeout", help="Kill worker after inactivity (seconds)."
     ),
 ) -> None:
     """Run a thread with the LLM agent loop (default) or the fake worker."""
@@ -595,6 +595,24 @@ def approvals(
         )
         typer.echo(f"  args: {json.dumps(request.get('args'), ensure_ascii=False)}")
         typer.echo(f"  reason: {request.get('reason')}")
+
+
+@app.command()
+def review(
+    project: str = typer.Option(..., "--project", "-p", help="Project name."),
+    base: str = typer.Option("main", "--base", help="Base ref."),
+    head: str = typer.Option("HEAD", "--head", help="Head ref."),
+    focus: str = typer.Option("", "--focus", help="Extra review focus."),
+) -> None:
+    """Create a PR pre-review thread (run it with `lofri run`)."""
+    from lofri.review import create_review_thread
+
+    with _service() as service:
+        thread_id = create_review_thread(
+            service, project=project, base=base, head=head, focus=focus
+        )
+    typer.echo(f"{thread_id}  PR review: {base}...{head}")
+    typer.echo(f"next: lofri run {thread_id}")
 
 
 @app.command()

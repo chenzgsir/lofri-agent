@@ -5,6 +5,7 @@ import Approvals from "./views/Approvals.vue";
 import Dashboard from "./views/Dashboard.vue";
 import Models from "./views/Models.vue";
 import Projects from "./views/Projects.vue";
+import Review from "./views/Review.vue";
 import ThreadDetail from "./views/ThreadDetail.vue";
 import Threads from "./views/Threads.vue";
 import "./styles.css";
@@ -15,6 +16,7 @@ const router = createRouter({
     { path: "/", component: Dashboard },
     { path: "/threads", component: Threads },
     { path: "/threads/:id", component: ThreadDetail },
+    { path: "/review", component: Review },
     { path: "/approvals", component: Approvals },
     { path: "/projects", component: Projects },
     { path: "/models", component: Models },

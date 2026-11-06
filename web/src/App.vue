@@ -23,6 +23,7 @@ const health = ref<Health | null>(null);
 const menu = [
   { label: "仪表盘", key: "/" },
   { label: "任务", key: "/threads" },
+  { label: "预评审", key: "/review" },
   { label: "审批", key: "/approvals" },
   { label: "项目", key: "/projects" },
   { label: "模型", key: "/models" },

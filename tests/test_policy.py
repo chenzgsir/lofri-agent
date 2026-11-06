@@ -68,6 +68,40 @@ def test_git_status_requires_repo(
     assert result["returncode"] == 0
 
 
+def test_git_diff_between_refs(
+    service: ThreadService, settings: Settings, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "diff-workspace"
+    workspace.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=workspace, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=workspace, check=True)
+    (workspace / "app.py").write_text("value = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=workspace, check=True)
+    subprocess.run(["git", "commit", "-qm", "base"], cwd=workspace, check=True)
+    base = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run(["git", "checkout", "-qb", "feature"], cwd=workspace, check=True)
+    (workspace / "app.py").write_text("value = 2\nnew_line = True\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-qam", "feature"], cwd=workspace, check=True)
+
+    thread_id = _thread(service, settings, workspace)
+    result = execute_tool(
+        service,
+        thread_id,
+        None,
+        "git",
+        {"action": "diff", "base": base, "head": "feature"},
+    )
+    assert result["ok"] is True, result
+    assert "new_line" in result["stdout"]
+
+
 def test_path_escape_still_rejected(
     service: ThreadService, settings: Settings, tmp_path: Path
 ) -> None:

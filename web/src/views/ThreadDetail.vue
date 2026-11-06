@@ -9,6 +9,7 @@ import {
   NEmpty,
   NList,
   NListItem,
+  NModal,
   NResult,
   NSpace,
   NSpin,
@@ -23,6 +24,7 @@ import {
   api,
   openThreadStream,
   type Approval,
+  type Artifact,
   type EventItem,
   type Step,
   type ThreadDetail,
@@ -38,6 +40,9 @@ const loading = ref(true);
 const error = ref("");
 const busy = ref("");
 const tab = ref("timeline");
+const showPreview = ref(false);
+const previewName = ref("");
+const previewContent = ref("");
 
 let source: EventSource | null = null;
 let reloadTimer: number | undefined;
@@ -178,6 +183,17 @@ async function decideApproval(approval: Approval, decision: "approve" | "reject"
     message.error(err instanceof Error ? err.message : String(err));
   } finally {
     busy.value = "";
+  }
+}
+
+async function previewArtifact(artifact: Artifact) {
+  try {
+    const text = await api.artifactText(artifact.id);
+    previewName.value = artifact.name;
+    previewContent.value = text.content + (text.truncated ? "\n…[truncated]" : "");
+    showPreview.value = true;
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -353,13 +369,16 @@ function pretty(value: unknown) {
                       {{ artifact.name }}
                       <span style="opacity: 0.55">({{ artifact.size_bytes ?? 0 }} B)</span>
                     </span>
-                    <a
-                      :href="`/api/v1/artifacts/${artifact.id}`"
-                      target="_blank"
-                      style="font-size: 12px; white-space: nowrap; flex-shrink: 0"
-                    >
-                      下载
-                    </a>
+                    <NSpace :size="6" style="flex-shrink: 0">
+                      <NButton size="tiny" text @click="previewArtifact(artifact)">预览</NButton>
+                      <a
+                        :href="`/api/v1/artifacts/${artifact.id}`"
+                        target="_blank"
+                        style="font-size: 12px; white-space: nowrap"
+                      >
+                        下载
+                      </a>
+                    </NSpace>
                   </div>
                 </NListItem>
               </NList>
@@ -401,6 +420,14 @@ function pretty(value: unknown) {
           }}</pre>
         </NTabPane>
       </NTabs>
+      <NModal
+        v-model:show="showPreview"
+        preset="card"
+        :title="previewName"
+        style="width: 880px"
+      >
+        <pre class="payload" style="max-height: 60vh; overflow: auto">{{ previewContent }}</pre>
+      </NModal>
     </NSpin>
   </div>
 </template>

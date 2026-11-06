@@ -119,6 +119,11 @@ def test_run_thread_and_observe_result(
     artifact_text = (tmp_path / "workspace" / "hello.txt").read_text(encoding="utf-8")
     assert "lofri agent" in artifact_text
 
+    artifact = detail["artifacts"][0]
+    preview = client.get(f"/api/v1/artifacts/{artifact['id']}/text")
+    assert preview.status_code == 200
+    assert "lofri agent" in preview.json()["content"]
+
 
 def test_sse_stream_replays_and_done(
     api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
@@ -158,6 +163,28 @@ def test_errors(api: tuple[TestClient, Settings, ThreadService], tmp_path: Path)
         "/api/v1/projects", json={"name": "demo", "path": str(tmp_path / "other")}
     )
     assert duplicate.status_code == 409
+
+
+def test_review_endpoint(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    client, _settings, _service = api
+    _create_project(client, tmp_path)
+    response = client.post(
+        "/api/v1/review",
+        json={
+            "project": "demo",
+            "base": "main",
+            "head": "feature",
+            "focus": "tests",
+            "auto_run": False,
+        },
+    )
+    assert response.status_code == 201, response.text
+    thread_id = response.json()["thread_id"]
+    detail = client.get(f"/api/v1/threads/{thread_id}").json()
+    assert detail["title"] == "PR review: main...feature"
+    assert "main...feature" in str(detail["input"]["goal"])
 
 
 def test_approval_endpoints(

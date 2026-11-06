@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +96,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "enum": ["status", "diff", "log", "commit", "push"],
                     },
                     "message": {"type": "string", "description": "Commit message."},
+                    "base": {
+                        "type": "string",
+                        "description": "Base ref for diff/log, e.g. main.",
+                    },
+                    "head": {
+                        "type": "string",
+                        "description": "Head ref for diff/log, default HEAD.",
+                    },
                 },
                 "required": ["action"],
             },
@@ -133,6 +142,18 @@ def _resolve(workspace: Path, relative: str) -> Path:
     if target != workspace and workspace not in target.parents:
         raise ToolError(f"path escapes workspace: {relative!r}")
     return target
+
+
+_REF_RE = re.compile(r"^[A-Za-z0-9_./@{}~^:-]+$")
+
+
+def _safe_ref(value: Any) -> str:
+    ref = str(value or "").strip()
+    if not ref:
+        return ""
+    if ref.startswith("-") or not _REF_RE.match(ref):
+        raise ToolError(f"invalid git ref: {ref!r}")
+    return ref
 
 
 def _sandbox_for(service: ThreadService, thread_id: str) -> Any:
@@ -222,13 +243,22 @@ def execute_tool(
             )
             return _decorate(result, sandbox)
         if action == "diff":
+            base_ref = _safe_ref(args.get("base"))
+            head_ref = _safe_ref(args.get("head")) or "HEAD"
+            ref_args = [f"{base_ref}...{head_ref}"] if base_ref else []
             result = sandbox.run(
-                base + ["diff"], cwd=workspace, timeout_s=60, allow_network=allow_network
+                base + ["diff", *ref_args],
+                cwd=workspace,
+                timeout_s=60,
+                allow_network=allow_network,
             )
             return _decorate(result, sandbox)
         if action == "log":
+            base_ref = _safe_ref(args.get("base"))
+            head_ref = _safe_ref(args.get("head")) or "HEAD"
+            ref_args = [f"{base_ref}..{head_ref}"] if base_ref else []
             result = sandbox.run(
-                base + ["log", "--oneline", "-n", "10"],
+                base + ["log", "--oneline", "-n", "10", *ref_args],
                 cwd=workspace,
                 timeout_s=60,
                 allow_network=allow_network,

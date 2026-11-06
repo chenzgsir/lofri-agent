@@ -2,7 +2,7 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、**沙箱分层（local / OS / Docker + 信任等级 + fail-closed）**、Web UI。
+> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、**PR 预评审（真实 git diff → review.md）**。
 > 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ LLM 厂商：[docs/llm-providers.md](./docs/llm-providers.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
@@ -35,10 +35,20 @@ cd web && pnpm install && pnpm dev   # http://127.0.0.1:5173（代理 /api 到 8
 cd web && pnpm build                 # 构建到 web/dist，后端自动托管
 ```
 
-页面：仪表盘（运行/排队/完成/失败/待审批/Token + 最近任务 + 系统与模型）、任务列表（筛选/新建/运行）、任务详情（实时时间线 SSE、步骤、模型消息、产物下载）、**审批（高风险工具暂停、批准并继续/拒绝）**、项目（沙箱/信任等级）、模型（厂商/模型选择、连接测试）。
+页面：仪表盘（运行/排队/完成/失败/待审批/Token + 最近任务 + 系统与模型）、任务列表（筛选/新建/运行）、任务详情（实时时间线 SSE、步骤、模型消息、产物下载/预览）、**预评审（PR diff → review.md）**、**审批（高风险工具暂停、批准并继续/拒绝）**、项目（沙箱/信任等级）、模型（厂商/模型选择、连接测试）。
 
 ![仪表盘](docs/screenshots/dashboard.png)
 ![审批](docs/screenshots/approvals.png)
+![预评审](docs/screenshots/review.png)
+
+## PR 预评审
+
+```bash
+# CLI：创建评审线程（再 lofri run <id>），或直接在 Web 的“预评审”页发起
+uv run lofri review --project myrepo --base main --head feature --focus "重点看边界条件"
+```
+
+Agent 会：`git diff base...head` → 读上下文 →（需要时）跑测试（触发审批，走沙箱）→ 写 `review.md`（结论/摘要/分级问题/测试建议）→ finish。产物可在任务详情预览或下载。当前只本地产出 `review.md`，尚未回写 GitHub/GitLab Review API。
 
 ## 沙箱与信任等级
 
@@ -97,6 +107,7 @@ export LOFRI_LLM_MODEL=my-model
 | `lofri sandbox` | 查看本机可用沙箱后端 |
 | `lofri project ls` | 项目列表 |
 | `lofri submit <title> --project <name> [--input <text>]` | 提交任务（Thread） |
+| `lofri review --project <name> [--base] [--head] [--focus]` | 创建 PR 预评审线程 |
 | `lofri run <thread-id> [--max-steps N] [--crash-after N]` | LLM Agent 循环；`--crash-after` 让 Worker 真实硬退出；`--fake` 回退 3 步假 Worker |
 | `lofri approvals [--status pending]` | 查看待审批/历史审批 |
 | `lofri approve <approval-id> [--reject] [--reason]` | 批准或拒绝高风险工具调用 |

@@ -26,10 +26,12 @@ from lofri.llm.registry import (
     resolve_config,
     save_preference,
 )
+from lofri.review import create_review_thread
 from lofri.server.runs import RunManager
 from lofri.server.schemas import (
     ApprovalOut,
     ArtifactOut,
+    ArtifactTextOut,
     CreateProjectRequest,
     CreateThreadRequest,
     DecideApprovalRequest,
@@ -41,6 +43,8 @@ from lofri.server.schemas import (
     ModelOut,
     ProjectOut,
     ProviderOut,
+    ReviewRequest,
+    ReviewResponse,
     RunRequest,
     RunStatusOut,
     StepOut,
@@ -268,6 +272,62 @@ def create_app(
         if workspace not in target.parents or not target.is_file():
             raise HTTPException(status_code=404, detail="artifact file missing")
         return FileResponse(target, filename=str(artifact["name"]))
+
+    @api.get("/artifacts/{artifact_id}/text", response_model=ArtifactTextOut)
+    def artifact_text(artifact_id: str) -> ArtifactTextOut:
+        artifact = thread_service.get_artifact(artifact_id)
+        if artifact is None:
+            raise HTTPException(status_code=404, detail="artifact not found")
+        thread = thread_service.get_thread(str(artifact["thread_id"]))
+        if thread is None or not artifact["rel_path"]:
+            raise HTTPException(status_code=404, detail="artifact file missing")
+        workspace = Path(str(thread["workspace_dir"])).resolve()
+        target = (workspace / str(artifact["rel_path"])).resolve()
+        if workspace not in target.parents or not target.is_file():
+            raise HTTPException(status_code=404, detail="artifact file missing")
+        raw = target.read_bytes()
+        limit = 256 * 1024
+        truncated = len(raw) > limit
+        content = raw[:limit].decode("utf-8", errors="replace")
+        return ArtifactTextOut(
+            id=str(artifact["id"]),
+            name=str(artifact["name"]),
+            content=content,
+            truncated=truncated,
+        )
+
+    # ------------------------------------------------------------------- review
+    @api.post("/review", response_model=ReviewResponse, status_code=201)
+    def start_review(payload: ReviewRequest) -> ReviewResponse:
+        try:
+            thread_id = create_review_thread(
+                thread_service,
+                project=payload.project,
+                base=payload.base,
+                head=payload.head,
+                focus=payload.focus,
+                priority=payload.priority,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        run_state = None
+        run_error = None
+        if payload.auto_run:
+            try:
+                record = run_manager.start(
+                    thread_id, RunRequest(mode="agent", max_steps=32)
+                )
+                run_state = record.state
+            except LofriError as exc:
+                run_error = str(exc)
+        return ReviewResponse(
+            thread_id=thread_id,
+            project=payload.project,
+            base=payload.base,
+            head=payload.head,
+            run_state=run_state,
+            run_error=run_error,
+        )
 
     # ------------------------------------------------------------------- threads
     @api.post("/threads", response_model=ThreadSummary, status_code=201)
@@ -506,7 +566,7 @@ def create_app(
         run_error = None
         if payload.auto_run:
             try:
-                record = run_manager.start(str(result["thread_id"]), RunRequest())
+                record = run_manager.resume(str(result["thread_id"]))
                 run_state = record.state
             except LofriError as exc:
                 run_error = str(exc)

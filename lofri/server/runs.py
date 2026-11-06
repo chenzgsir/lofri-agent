@@ -27,6 +27,10 @@ class RunRecord:
     error: str | None = None
     provider: str | None = None
     model: str | None = None
+    mode: str = "agent"
+    max_steps: int = 24
+    provider_override: str | None = None
+    model_override: str | None = None
 
 
 class RunManager:
@@ -70,6 +74,10 @@ class RunManager:
                 started_at=utcnow_iso(),
                 provider=settings.llm_provider,
                 model=settings.llm_model,
+                mode=request.mode,
+                max_steps=request.max_steps,
+                provider_override=request.provider,
+                model_override=request.model,
             )
             self._runs[thread_id] = record
 
@@ -90,6 +98,9 @@ class RunManager:
                 mode=request.mode,
                 max_steps=request.max_steps,
                 crash_after=request.crash_after,
+                heartbeat_s=self.settings.worker_heartbeat_s,
+                timeout_s=max(self.settings.worker_timeout_s, 180.0),
+                lease_ttl_s=self.settings.lease_ttl_s,
                 llm=llm,
             )
             status = supervisor.run()
@@ -111,3 +122,18 @@ class RunManager:
                 return record
             time.sleep(0.05)
         return self._runs.get(thread_id)
+
+    def resume(self, thread_id: str) -> RunRecord:
+        """Resume after approval, keeping the original run's budget/target."""
+        previous = self._runs.get(thread_id)
+        if previous is None:
+            return self.start(thread_id, RunRequest())
+        return self.start(
+            thread_id,
+            RunRequest(
+                provider=previous.provider_override,
+                model=previous.model_override,
+                mode=previous.mode,
+                max_steps=previous.max_steps,
+            ),
+        )

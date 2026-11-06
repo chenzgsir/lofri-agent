@@ -41,6 +41,22 @@ export interface DecideApprovalResult {
   run_error?: string | null;
 }
 
+export interface ReviewResult {
+  thread_id: string;
+  project: string;
+  base: string;
+  head: string;
+  run_state?: string | null;
+  run_error?: string | null;
+}
+
+export interface ArtifactText {
+  id: string;
+  name: string;
+  content: string;
+  truncated: boolean;
+}
+
 export interface Health {
   status: string;
   version: string;
@@ -215,6 +231,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ project, title, goal }),
     }),
+  review: (payload: { project: string; base: string; head: string; focus?: string }) =>
+    request<ReviewResult>("/review", {
+      method: "POST",
+      body: JSON.stringify({ ...payload, auto_run: true }),
+    }),
   thread: (id: string) => request<ThreadDetail>(`/threads/${id}`),
   events: (id: string, afterSeq = 0, limit = 500) =>
     request<EventItem[]>(`/threads/${id}/events?after_seq=${afterSeq}&limit=${limit}`),
@@ -251,6 +272,7 @@ export const api = {
       body: JSON.stringify({ provider, model }),
     }),
   testLlm: () => request<TestLlmResult>("/llm/test", { method: "POST" }),
+  artifactText: (id: string) => request<ArtifactText>(`/artifacts/${id}/text`),
 };
 
 export interface StreamHandlers {

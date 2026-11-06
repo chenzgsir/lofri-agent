@@ -1,4 +1,4 @@
-﻿"""LLM adapters: OpenAI-compatible, Anthropic Messages, Azure OpenAI, Scripted.
+"""LLM adapters: OpenAI-compatible, Anthropic Messages, Azure OpenAI, Scripted.
 
 Protocol normalization is deliberately thin and explicit: the worker only sees
 OpenAI-style messages/tool calls; adapters translate to each vendor's wire
@@ -25,6 +25,32 @@ from lofri.llm.registry import (
 
 class LLMError(LofriError):
     pass
+
+
+_RETRYABLE_EXCEPTIONS = {
+    "RateLimitError",
+    "APIConnectionError",
+    "APITimeoutError",
+    "InternalServerError",
+    "OverloadedError",
+}
+
+
+def _is_retryable(exc: Exception) -> bool:
+    if type(exc).__name__ in _RETRYABLE_EXCEPTIONS:
+        return True
+    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    return isinstance(status, int) and (status == 429 or status >= 500)
+
+
+def _call_with_retry(fn: Any, *, attempts: int = 3, base_delay: float = 2.0) -> Any:
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:
+            if attempt == attempts - 1 or not _is_retryable(exc):
+                raise
+            time.sleep(base_delay * (2**attempt))
 
 
 @dataclass(slots=True)
@@ -156,7 +182,9 @@ class OpenAIChatClient:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
         try:
-            completion = self._client.chat.completions.create(**kwargs)
+            completion = _call_with_retry(
+                lambda: self._client.chat.completions.create(**kwargs)
+            )
         except Exception as exc:
             raise LLMError(f"LLM request failed: {type(exc).__name__}: {exc}") from exc
         response = _parse_openai_completion(completion)
@@ -306,7 +334,7 @@ class AnthropicChatClient:
         if tools:
             kwargs["tools"] = _to_anthropic_tools(tools)
         try:
-            completion = self._client.messages.create(**kwargs)
+            completion = _call_with_retry(lambda: self._client.messages.create(**kwargs))
         except Exception as exc:
             raise LLMError(f"Anthropic request failed: {type(exc).__name__}: {exc}") from exc
 

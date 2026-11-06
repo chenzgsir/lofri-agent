@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     lease_ttl_s: int = 30
     heartbeat_s: int = 5
     worker_heartbeat_s: float = 5.0
-    worker_timeout_s: float = 30.0
+    worker_timeout_s: float = 120.0
     max_attempts: int = 3
     log_level: str = "INFO"
 

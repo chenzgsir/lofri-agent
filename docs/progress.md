@@ -2,6 +2,50 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-06 · M5 PR 预评审端到端跑通
+
+**目标**：v0.2 首个真实场景——对分支 diff 做结构化评审，产出可用的 `review.md`。
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| 场景模板 | PR 评审 goal：diff → 读上下文 →（可选）跑测试 → 写 `review.md` → finish；限制步数与只读约束 | `lofri/review.py` |
+| git 工具 | `git diff/log` 支持 `base...head` / `base..head`，ref 校验防参数注入 | `lofri/tools/runtime.py` |
+| CLI | `lofri review <project> --base --head --focus` 创建评审线程 | `lofri/cli.py` |
+| API | `POST /review`（创建 + 可选自动运行）；`GET /artifacts/{id}/text` 文本预览 | `lofri/server/app.py` |
+| UI | 新增"预评审"页；任务详情产物支持"预览"模态框 | `web/src/views/Review.vue`、`ThreadDetail.vue` |
+| 运行时修复 | 审批恢复沿用原 `max_steps/mode/provider/model`；LLM 429/5xx 重试；Worker 超时 30s→120/180s | `server/runs.py`、`llm/client.py`、`config.py` |
+
+**实测证据（真实模型 + 真实审批 + 真实 git 仓库）**
+
+- 示例仓库 `review-demo`：`main` → `feature` 新增 `average()` 与测试。
+- 通过 **UI 同款 API** 发起评审，真实模型 `deepseek-v4.1-flash` 执行：
+  **COMPLETED，13 步，10,847 tokens，产物 `review.md`**；
+  评审结论 **request changes**，指出：
+  - `average()` 空列表会 `ZeroDivisionError`（major）
+  - `divide()` 新增的除零保护分支没有测试（major）
+  - 生成器/一次性可迭代对象、异常契约变化、断言偏弱等 minor
+  - 测试阶段 `python -m pytest test_calc.py -q` 触发审批并获准，走 `local` 沙箱（结果带 warning）
+- 截图：`docs/screenshots/review.png`。
+- 测试：**91 passed**；ruff、mypy 全绿。
+
+**当前边界**
+
+1. 评审结果写到仓库根目录 `review.md`，尚未回写 GitHub/GitLab Review API；`comment` 行号映射也未做。
+2. 还没有多 PR 队列/批量评审；一次一个 Thread。
+3. 评审质量依赖模型与 diff 大小；超大 diff 目前直接进上下文（未做摘要/分片）。
+4. 示例仓库是本地 `main...feature`；真实 PR 需要先把仓库拉到本地。
+5. 429 重试是固定 3 次/退避，没有全局供应商级熔断。
+
+**下一步**
+
+- 把 `review.md` 解析成结构化 comments，接 GitHub Review API（需 token 配置与网络策略）。
+- 大 diff 分片摘要 + 逐文件评审；UI 展示行级评论。
+- 然后进入 v0.2 收尾：MCP Client、Webhook/Source、演示脚本与验收。
+
+---
+
 ## 2026-11-06 · M3.1 沙箱分层 + 信任等级 + fail-closed
 
 **目标**：把"审批"和"隔离"拆开——审批管意图，沙箱管边界；Docker 不强制、不冒充唯一方案，Windows 明确降级。

@@ -84,7 +84,7 @@ class RunRequest(BaseModel):
     provider: str | None = None
     model: str | None = None
     mode: str = Field(default="agent", pattern="^(agent|fake)$")
-    max_steps: int = Field(default=12, ge=1, le=64)
+    max_steps: int = Field(default=24, ge=1, le=64)
     crash_after: int | None = None
 
 
@@ -177,6 +177,31 @@ class DecideApprovalResponse(BaseModel):
     args: dict[str, Any] | None = None
     run_state: str | None = None
     run_error: str | None = None
+
+
+class ReviewRequest(BaseModel):
+    project: str
+    base: str = "main"
+    head: str = "HEAD"
+    focus: str = ""
+    priority: int = Field(default=1, ge=0, le=9)
+    auto_run: bool = True
+
+
+class ReviewResponse(BaseModel):
+    thread_id: str
+    project: str
+    base: str
+    head: str
+    run_state: str | None = None
+    run_error: str | None = None
+
+
+class ArtifactTextOut(BaseModel):
+    id: str
+    name: str
+    content: str
+    truncated: bool = False
 
 
 class HealthOut(BaseModel):

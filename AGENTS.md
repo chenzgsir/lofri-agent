@@ -37,6 +37,7 @@ uv run lofri llm providers
 uv run lofri llm models --provider deepseek
 uv run lofri sandbox
 uv run lofri project set demo --sandbox os --trust trusted
+uv run lofri review --project demo --base main --head feature
 ```
 
 ## 目录约定

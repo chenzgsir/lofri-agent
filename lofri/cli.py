@@ -898,6 +898,49 @@ def backup(
     typer.echo(f"backup -> {target}")
 
 
+@app.command("eval")
+def eval_golden(
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON results."),
+    keep: bool = typer.Option(False, "--keep", help="Keep the temporary eval directory."),
+) -> None:
+    """Run deterministic golden tasks (no model/network required)."""
+    import tempfile
+
+    from lofri.eval import run_golden_suite
+
+    if keep:
+        root = Path(tempfile.mkdtemp(prefix="lofri-eval-"))
+        results = run_golden_suite(root)
+        typer.echo(f"eval dir: {root}")
+    else:
+        with tempfile.TemporaryDirectory(prefix="lofri-eval-") as tmp:
+            results = run_golden_suite(tmp)
+    if json_output:
+        typer.echo(
+            json.dumps(
+                [
+                    {
+                        "task": item.name,
+                        "ok": item.ok,
+                        "detail": item.detail,
+                        "tokens": item.tokens,
+                        "latency_ms": item.latency_ms,
+                    }
+                    for item in results
+                ],
+                ensure_ascii=False,
+            )
+        )
+    else:
+        for item in results:
+            typer.echo(
+                f"{'PASS' if item.ok else 'FAIL'}  {item.name:<18} "
+                f"tokens={item.tokens:<5} {item.latency_ms}ms  {item.detail}"
+            )
+    if any(not item.ok for item in results):
+        raise typer.Exit(code=1)
+
+
 @app.command()
 def selfcheck() -> None:
     """Non-destructive v0.2 environment/acceptance check."""

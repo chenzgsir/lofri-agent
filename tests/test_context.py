@@ -37,3 +37,13 @@ def test_local_sandbox_strips_virtualenv(tmp_path: Path, monkeypatch) -> None:
     assert result["ok"] is True
     assert "wrong-venv" not in result["stdout"]
     assert os.environ.get("VIRTUAL_ENV") == "E:\\wrong-venv"
+
+
+def test_trim_keeps_recent_tool_message() -> None:
+    messages = [{"role": "user", "content": "goal"}]
+    for index in range(20):
+        messages.append({"role": "tool", "content": f"tool-{index}-" + "x" * 5000})
+    trimmed, changed = trim_messages(messages, max_chars=20_000)
+    assert changed is True
+    assert trimmed[0]["content"] == "goal"
+    assert trimmed[-1]["content"].startswith("tool-19-")

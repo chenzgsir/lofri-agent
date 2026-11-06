@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from lofri.store import (
     repo_webhooks,
 )
 from lofri.store.db import Database
+from lofri.timeutil import to_iso, utcnow
 
 
 class ThreadService:
@@ -440,6 +442,11 @@ class ThreadService:
     def release_webhook_delivery(self, delivery_id: str) -> None:
         with self.db.transaction() as conn:
             repo_webhooks.release(conn, delivery_id)
+
+    def prune_webhook_deliveries(self, days: int = 30) -> int:
+        cutoff = to_iso(utcnow() - timedelta(days=max(days, 0)))
+        with self.db.transaction() as conn:
+            return repo_webhooks.prune(conn, cutoff)
 
     def get_tool_call(self, tool_call_id: str | None) -> sqlite3.Row | None:
         if not tool_call_id:

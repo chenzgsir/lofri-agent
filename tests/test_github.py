@@ -5,7 +5,13 @@ from pathlib import Path
 import pytest
 
 from lofri.config import Settings
-from lofri.github import GitHubError, build_payload, load_review, publish_review
+from lofri.github import (
+    GitHubError,
+    build_payload,
+    create_pull_request,
+    load_review,
+    publish_review,
+)
 from lofri.service.thread_service import ThreadService
 from lofri.tools.runtime import execute_tool
 
@@ -145,3 +151,40 @@ def test_publish_falls_back_to_comment_on_own_pr(
     assert len(calls) == 2
     assert calls[0]["event"] == "REQUEST_CHANGES"
     assert calls[1]["event"] == "COMMENT"
+
+
+def test_create_pull_request_dry_run() -> None:
+    result = create_pull_request(
+        repo="owner/repo",
+        head="feature",
+        base="main",
+        title="Add feature",
+        body="body",
+        dry_run=True,
+    )
+    assert result["dry_run"] is True
+    assert result["payload"]["head"] == "feature"
+    assert result["url"].endswith("/repos/owner/repo/pulls")
+
+
+def test_create_pull_request_posts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict = {}
+
+    def fake_post(url: str, payload: dict, token: str, timeout_s: float) -> dict:
+        captured.update(url=url, payload=payload)
+        return {"number": 11, "state": "open", "html_url": "https://x/11"}
+
+    monkeypatch.setattr("lofri.github._post", fake_post)
+    result = create_pull_request(
+        repo="owner/repo",
+        head="feature",
+        base="main",
+        title="Add feature",
+        token="secret",
+        dry_run=False,
+    )
+    assert result["number"] == 11
+    assert result["state"] == "open"
+    assert captured["payload"]["title"] == "Add feature"

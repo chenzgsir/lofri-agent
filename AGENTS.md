@@ -42,6 +42,8 @@ uv run lofri github review <thread-id> --repo owner/name --pr 1   # dry-run
 uv run lofri mcp --discover
 uv run lofri project set demo --github-repo owner/name
 uv run lofri project set demo --github-repo owner/name --github-auto-fetch
+uv run lofri worktree create --project lofri --branch issue/xxx --name lofri-issue-xxx
+uv run lofri implement --project lofri-issue-xxx --issue-file issue.md
 ```
 
 ## 目录约定

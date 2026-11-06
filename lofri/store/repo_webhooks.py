@@ -36,3 +36,10 @@ def mark_thread(conn: sqlite3.Connection, delivery_id: str, thread_id: str) -> N
 
 def release(conn: sqlite3.Connection, delivery_id: str) -> None:
     conn.execute("DELETE FROM webhook_deliveries WHERE delivery_id = ?", (delivery_id,))
+
+
+def prune(conn: sqlite3.Connection, before_iso: str) -> int:
+    cursor = conn.execute(
+        "DELETE FROM webhook_deliveries WHERE created_at <= ?", (before_iso,)
+    )
+    return cursor.rowcount

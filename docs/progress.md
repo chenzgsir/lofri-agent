@@ -2,6 +2,65 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-06 · M9b Issue→PR 自举基础（v0.3）
+
+**目标**：为"用 Agent 升级自己"准备隔离与流程，而不是直接在运行中的 checkout 上改。
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| Worktree 隔离 | `lofri worktree create --project --branch [--name]`：`git worktree add`，可注册为新 Lofri 项目 | `lofri/worktree.py`、`cli.py` |
+| Issue 场景 | Issue→PR goal 模板 + `lofri implement --project --issue/--issue-file`；约束只改必要文件、跑测试、写 `PR_DESCRIPTION.md`、不 commit/push | `lofri/issue.py` |
+| GitHub 开 PR | `github.create_pull_request` + `lofri github create-pr`（默认 dry-run，`--post` 发布） | `lofri/github.py`、`cli.py` |
+| 文档 | [docs/issue-to-pr.md](./issue-to-pr.md) | — |
+| 测试 | issue 模板/线程、worktree、create-pr dry-run/mock；全量 **114 passed** | `tests/test_issue.py`、`test_github.py` |
+
+**验证**
+
+- `tests/test_issue.py`：worktree 创建在分支上且文件正确；issue 模板包含测试/PR 描述/保护约束。
+- `tests/test_github.py`：create-pr dry-run 与 mock POST。
+- 未做 3 个真实 Issue 的 Dogfood（v0.3 验收项），也未用 Agent 自改本仓库。
+
+**边界（下一步）**
+
+1. Agent 没有自动 commit/push/开 PR 工具；当前保留人工门。
+2. worktree 内需要独立 `uv sync`；未做自动环境准备。
+3. 未做黄金任务集/评测（M10）、离线/审计（M11）。
+4. 未做受保护路径策略与 diff 预算硬门禁。
+
+---
+
+## 2026-11-06 · M9 v0.2 收尾（验收/清理）
+
+**目标**：v0.2 功能闭环可验收，补运维清理与自检。
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| Webhook TTL | `lofri webhook prune --days N`；delivery 表按 created_at 清理 | `repo_webhooks.py`、`cli.py` |
+| 自检 | `lofri selfcheck`：DB/schema/WAL、LLM、沙箱、MCP、Webhook secret、UI 构建状态；FAIL 退出 1 | `lofri/selfcheck.py` |
+| 验收文档 | 一键质量门 + 7 个场景 + 退出标准 | [docs/acceptance.md](./acceptance.md) |
+| 测试 | selfcheck、delivery claim/prune 用例；全量 **109 passed** | `tests/test_selfcheck.py` |
+
+**验收结果**
+
+- `uv run lofri selfcheck`：database/journal/sandbox/mcp/ui PASS；未配置 LLM/Webhook 时 WARN（符合预期），退出 0。
+- `uv run lofri webhook prune --days 30`：可执行。
+- 全量 109 tests；ruff/mypy 全绿。
+
+**剩余 v0.2（可选）**
+
+- 前端 code split（bundle 约 810KB）、任务列表分页。
+- 真实公网 Webhook 回调验收（需要公网地址）。
+
+**下一步（v0.3）**
+
+- Issue→PR 自举场景、worktree 隔离、评测/审计/离线交付。
+
+---
+
 ## 2026-11-06 · M8 GitHub Webhook 自动预评审
 
 **目标**：PR 事件自动触发评审，不依赖人工点“预评审”。

@@ -133,6 +133,38 @@ def _post(url: str, payload: dict[str, Any], token: str, timeout_s: float) -> di
     return parsed if isinstance(parsed, dict) else {"raw": raw}
 
 
+def create_pull_request(
+    *,
+    repo: str,
+    head: str,
+    base: str,
+    title: str,
+    body: str = "",
+    token: str | None = None,
+    dry_run: bool = True,
+    api_base: str | None = None,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    if "/" not in repo or not head or not base or not title:
+        raise GitHubError("repo, head, base and title are required")
+    base_url = (api_base or os.environ.get("GITHUB_API_BASE", DEFAULT_API_BASE)).rstrip("/")
+    url = f"{base_url}/repos/{repo}/pulls"
+    payload = {"title": title, "head": head, "base": base, "body": body}
+    if dry_run:
+        return {"ok": True, "dry_run": True, "url": url, "payload": payload}
+    key = token or github_token()
+    if not key:
+        raise GitHubError("GITHUB_TOKEN (or LOFRI_GITHUB_TOKEN) is not set")
+    response = _post(url, payload, key, timeout_s)
+    return {
+        "ok": True,
+        "dry_run": False,
+        "url": str(response.get("html_url") or url),
+        "number": response.get("number"),
+        "state": response.get("state"),
+    }
+
+
 def publish_review(
     service: ThreadService,
     *,

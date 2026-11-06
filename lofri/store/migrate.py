@@ -31,6 +31,11 @@ def current_version(conn: sqlite3.Connection) -> int:
     return int(row[0])
 
 
+def latest_version(migrations_dir: Path | None = None) -> int:
+    found = discover(migrations_dir)
+    return found[-1][0] if found else 0
+
+
 def split_statements(sql: str) -> list[str]:
     """Split a SQL script into complete statements without using executescript."""
     statements: list[str] = []

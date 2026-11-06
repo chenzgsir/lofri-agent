@@ -44,6 +44,10 @@ project_app = typer.Typer(help="Manage projects.")
 app.add_typer(project_app, name="project")
 github_app = typer.Typer(help="GitHub integration.")
 app.add_typer(github_app, name="github")
+webhook_app = typer.Typer(help="Webhook operations.")
+app.add_typer(webhook_app, name="webhook")
+worktree_app = typer.Typer(help="Git worktree isolation.")
+app.add_typer(worktree_app, name="worktree")
 llm_app = typer.Typer(help="LLM configuration and connectivity.")
 app.add_typer(llm_app, name="llm")
 
@@ -744,6 +748,119 @@ def mcp(
             typer.echo(f"  server {name} error: {error}", err=True)
     finally:
         manager.stop()
+
+
+@webhook_app.command("prune")
+def webhook_prune(
+    days: int = typer.Option(30, "--days", help="Delete deliveries older than N days."),
+) -> None:
+    """Prune old GitHub webhook delivery ids."""
+    with _service() as service:
+        deleted = service.prune_webhook_deliveries(days)
+    typer.echo(f"deleted {deleted} webhook deliver{'y' if deleted == 1 else 'ies'}")
+
+
+@github_app.command("create-pr")
+def github_create_pr(
+    repo: str = typer.Option(..., "--repo", help="owner/name."),
+    head: str = typer.Option(..., "--head", help="Head branch (or owner:branch)."),
+    base: str = typer.Option("main", "--base", help="Base branch."),
+    title: str = typer.Option(..., "--title", help="PR title."),
+    body: str = typer.Option("", "--body", help="PR body."),
+    post: bool = typer.Option(False, "--post", help="Publish; default is dry-run."),
+) -> None:
+    """Create a GitHub pull request (dry-run by default)."""
+    from lofri.github import create_pull_request
+
+    try:
+        result = create_pull_request(
+            repo=repo,
+            head=head,
+            base=base,
+            title=title,
+            body=body,
+            dry_run=not post,
+        )
+    except LofriError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@app.command()
+def implement(
+    project: str = typer.Option(..., "--project", "-p", help="Project name."),
+    issue_text: str | None = typer.Option(None, "--issue", help="Issue text."),
+    issue_file: Path | None = typer.Option(None, "--issue-file", help="Read issue from file."),
+    title: str | None = typer.Option(None, "--title", help="Thread title."),
+    note: str = typer.Option("", "--note", help="Extra constraints."),
+) -> None:
+    """Create an Issue→PR implementation thread (run it with `lofri run`)."""
+    from lofri.issue import create_issue_thread
+
+    issue = issue_text or ""
+    if issue_file is not None:
+        issue = issue_file.expanduser().read_text(encoding="utf-8")
+    if not issue.strip():
+        typer.echo("provide --issue or --issue-file", err=True)
+        raise typer.Exit(code=2)
+    with _service() as service:
+        thread_id = create_issue_thread(
+            service, project=project, issue=issue, title=title, note=note
+        )
+    typer.echo(f"{thread_id}  {title or 'Issue implementation'}")
+    typer.echo(f"next: lofri run {thread_id}")
+
+
+@worktree_app.command("create")
+def worktree_create(
+    project: str = typer.Option(..., "--project", "-p", help="Existing project name."),
+    branch: str = typer.Option(..., "--branch", help="New branch name."),
+    path: Path | None = typer.Option(None, "--path", help="Worktree path."),
+    name: str | None = typer.Option(None, "--name", help="New Lofri project name."),
+    register: bool = typer.Option(True, "--register/--no-register", help="Register as project."),
+) -> None:
+    """Create an isolated git worktree for self-modification."""
+    from lofri.worktree import create_worktree
+
+    settings = get_settings()
+    settings.ensure_dirs()
+    with _service() as service:
+        project_row = service.get_project_by_name(project)
+        if project_row is None:
+            typer.echo(f"project not found: {project}", err=True)
+            raise typer.Exit(code=2)
+        target = path or (
+            settings.home
+            / "worktrees"
+            / f"{project}-{branch.replace('/', '-').replace('\\', '-')}"
+        )
+        try:
+            worktree = create_worktree(
+                project_row["workspace_dir"], branch=branch, target=target
+            )
+        except LofriError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        typer.echo(str(worktree))
+        if register:
+            project_name = name or f"{project}-{branch.replace('/', '-')}"
+            new_id = service.create_project(project_name, worktree)
+            typer.echo(f"{new_id}  {project_name}")
+            typer.echo(f"next: lofri implement --project {project_name} --issue-file issue.md")
+
+
+@app.command()
+def selfcheck() -> None:
+    """Non-destructive v0.2 environment/acceptance check."""
+    from lofri.selfcheck import run_selfcheck
+
+    checks = run_selfcheck()
+    for check in checks:
+        typer.echo(f"{check.status:<5} {check.name:<9} {check.detail}")
+    failed = [check for check in checks if check.status == "FAIL"]
+    if failed:
+        raise typer.Exit(code=1)
 
 
 @app.command()

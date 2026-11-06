@@ -79,6 +79,11 @@ class LocalSandbox(Sandbox):
         allow_network: bool = False,
     ) -> dict[str, Any]:
         del allow_network
+        env = os.environ.copy()
+        # Never leak the caller's virtualenv into a project worktree: uv/npm
+        # would otherwise resolve against the wrong checkout.
+        for key in ("VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME"):
+            env.pop(key, None)
         try:
             completed = subprocess.run(
                 command,
@@ -89,6 +94,7 @@ class LocalSandbox(Sandbox):
                 encoding="utf-8",
                 errors="replace",
                 timeout=timeout_s,
+                env=env,
             )
         except subprocess.TimeoutExpired:
             return {"ok": False, "sandbox": self.name, "error": f"timeout after {timeout_s}s"}

@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     heartbeat_s: int = 5
     worker_heartbeat_s: float = 5.0
     worker_timeout_s: float = 120.0
+    context_max_chars: int = 120_000
     max_attempts: int = 3
     log_level: str = "INFO"
 

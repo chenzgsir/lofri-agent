@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from lofri.config import Settings, get_settings
+from lofri.context import trim_messages
 from lofri.errors import (
     ConflictError,
     LeaseLost,
@@ -358,6 +359,19 @@ class WorkerSupervisor:
                 raise RpcError("no LLM client configured for this supervisor")
             llm_step_id = params.get("step_id")
             messages = self.service.list_messages(self.thread_id)
+            messages, trimmed = trim_messages(
+                messages, max_chars=self.settings.context_max_chars
+            )
+            if trimmed:
+                self.service.append_event(
+                    self.thread_id,
+                    EventType.CONTEXT_COMPACTED,
+                    actor="supervisor",
+                    payload={
+                        "messages": len(messages),
+                        "max_chars": self.settings.context_max_chars,
+                    },
+                )
             self.service.append_event(
                 self.thread_id,
                 EventType.LLM_REQUEST,

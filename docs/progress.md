@@ -10,25 +10,27 @@
 
 | 交付 | 内容 | 文件 |
 | --- | --- | --- |
-| 场景模板 | PR 评审 goal：diff → 读上下文 →（可选）跑测试 → 写 `review.md` → finish；限制步数与只读约束 | `lofri/review.py` |
+| 场景模板 | PR 评审 goal：diff → 读上下文 →（可选）跑测试 → `review_submit` → finish；限制步数与只读约束 | `lofri/review.py` |
+| 结构化评审 | 新增 `review_submit` 工具：verdict / 分级 comments / test_suggestions → 自动生成 `review.json` + `review.md` 两个 artifact | `lofri/tools/runtime.py` |
 | git 工具 | `git diff/log` 支持 `base...head` / `base..head`，ref 校验防参数注入 | `lofri/tools/runtime.py` |
 | CLI | `lofri review <project> --base --head --focus` 创建评审线程 | `lofri/cli.py` |
 | API | `POST /review`（创建 + 可选自动运行）；`GET /artifacts/{id}/text` 文本预览 | `lofri/server/app.py` |
-| UI | 新增"预评审"页；任务详情产物支持"预览"模态框 | `web/src/views/Review.vue`、`ThreadDetail.vue` |
+| UI | 新增"预评审"页；任务详情按 verdict/级别/文件行号渲染结构化评审卡片；产物支持预览 | `web/src/views/Review.vue`、`ThreadDetail.vue` |
 | 运行时修复 | 审批恢复沿用原 `max_steps/mode/provider/model`；LLM 429/5xx 重试；Worker 超时 30s→120/180s | `server/runs.py`、`llm/client.py`、`config.py` |
 
 **实测证据（真实模型 + 真实审批 + 真实 git 仓库）**
 
 - 示例仓库 `review-demo`：`main` → `feature` 新增 `average()` 与测试。
 - 通过 **UI 同款 API** 发起评审，真实模型 `deepseek-v4.1-flash` 执行：
-  **COMPLETED，13 步，10,847 tokens，产物 `review.md`**；
-  评审结论 **request changes**，指出：
-  - `average()` 空列表会 `ZeroDivisionError`（major）
-  - `divide()` 新增的除零保护分支没有测试（major）
-  - 生成器/一次性可迭代对象、异常契约变化、断言偏弱等 minor
-  - 测试阶段 `python -m pytest test_calc.py -q` 触发审批并获准，走 `local` 沙箱（结果带 warning）
-- 截图：`docs/screenshots/review.png`。
-- 测试：**91 passed**；ruff、mypy 全绿。
+  **COMPLETED，13 步，13,288 tokens，2 个产物（review.json / review.md）**；
+  结构化结果 **request_changes，4 条 comments**：
+  - blocker：`divide()` 异常类型从 `ZeroDivisionError` 改 `ValueError`，公开契约静默变更且无测试
+  - major：`average([])` 抛裸 `ZeroDivisionError`；生成器输入 `TypeError`，API 语义不清
+  - major：测试覆盖不足（空列表/单元素/负数/浮点/生成器）
+  - minor：缺少 docstring/类型提示
+  - 测试阶段 `python -m pytest -q test_calc.py` 触发审批并获准，走 `local` 沙箱
+- 截图：`docs/screenshots/review.png`（发起页）、`docs/screenshots/review-result.png`（结构化结果）。
+- 测试：**93 passed**；ruff、mypy 全绿。
 
 **当前边界**
 

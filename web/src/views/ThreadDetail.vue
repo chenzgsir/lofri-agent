@@ -26,6 +26,8 @@ import {
   type Approval,
   type Artifact,
   type EventItem,
+  type ReviewArtifact,
+  type ReviewComment,
   type Step,
   type ThreadDetail,
 } from "../api";
@@ -43,6 +45,34 @@ const tab = ref("timeline");
 const showPreview = ref(false);
 const previewName = ref("");
 const previewContent = ref("");
+const reviewResult = ref<ReviewArtifact | null>(null);
+
+const reviewColumns = [
+  {
+    title: "级别",
+    key: "severity",
+    width: 90,
+    render: (row: ReviewComment) =>
+      h(
+        NTag,
+        { size: "small", type: severityType(row.severity) },
+        { default: () => row.severity },
+      ),
+  },
+  {
+    title: "位置",
+    key: "file",
+    width: 170,
+    render: (row: ReviewComment) =>
+      `${row.file}${row.line ? `:${row.line}` : ""}`,
+  },
+  { title: "问题", key: "message" },
+  {
+    title: "建议",
+    key: "suggestion",
+    render: (row: ReviewComment) => row.suggestion || "—",
+  },
+];
 
 let source: EventSource | null = null;
 let reloadTimer: number | undefined;
@@ -96,12 +126,27 @@ async function load() {
       api.events(threadId.value, 0, 1000),
     ]);
     detail.value = thread;
+    await loadReview(thread);
     events.value = eventList;
     connect(eventList.length ? eventList[eventList.length - 1].seq : 0);
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err);
   } finally {
     loading.value = false;
+  }
+}
+
+async function loadReview(thread: ThreadDetail) {
+  const artifact = thread.artifacts.find((item) => item.name === "review.json");
+  if (!artifact) {
+    reviewResult.value = null;
+    return;
+  }
+  try {
+    const text = await api.artifactText(artifact.id);
+    reviewResult.value = JSON.parse(text.content) as ReviewArtifact;
+  } catch {
+    reviewResult.value = null;
   }
 }
 
@@ -124,6 +169,7 @@ function scheduleReload(delay = 350) {
   reloadTimer = window.setTimeout(async () => {
     try {
       detail.value = await api.thread(threadId.value);
+      if (detail.value) await loadReview(detail.value);
     } catch {
       /* transient */
     }
@@ -205,6 +251,24 @@ function statusType(status: string) {
   return "default" as const;
 }
 
+function severityType(severity: string) {
+  if (severity === "blocker") return "error" as const;
+  if (severity === "major") return "warning" as const;
+  return "info" as const;
+}
+
+function verdictType(verdict: string) {
+  if (verdict === "approve") return "success" as const;
+  if (verdict === "request_changes") return "error" as const;
+  return "info" as const;
+}
+
+function verdictLabel(verdict: string) {
+  if (verdict === "approve") return "Approve";
+  if (verdict === "request_changes") return "Request changes";
+  return "Comment";
+}
+
 function timelineType(type: string) {
   if (type.includes("failed") || type.includes("error")) return "error" as const;
   if (type.includes("interrupted") || type.includes("approval")) return "warning" as const;
@@ -278,6 +342,27 @@ function pretty(value: unknown) {
       <NAlert v-if="detail?.run?.error" type="warning" title="运行错误" style="margin-bottom: 14px">
         {{ detail.run.error }}
       </NAlert>
+
+      <NCard v-if="reviewResult" size="small" title="评审结果" style="margin-bottom: 16px">
+        <div style="display: flex; gap: 12px; align-items: flex-start; margin-bottom: 12px">
+          <NTag :type="verdictType(reviewResult.verdict)">
+            {{ verdictLabel(reviewResult.verdict) }}
+          </NTag>
+          <span style="font-size: 13px; line-height: 1.7">{{ reviewResult.summary }}</span>
+        </div>
+        <NDataTable
+          :columns="reviewColumns"
+          :data="reviewResult.comments"
+          size="small"
+          :pagination="false"
+        />
+        <div v-if="reviewResult.test_suggestions.length" style="margin-top: 14px">
+          <div class="stat-label">测试建议</div>
+          <ul style="margin: 6px 0 0 18px; font-size: 13px; line-height: 1.8">
+            <li v-for="(tip, index) in reviewResult.test_suggestions" :key="index">{{ tip }}</li>
+          </ul>
+        </div>
+      </NCard>
 
       <NCard
         v-if="pendingApprovals.length"

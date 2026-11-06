@@ -48,7 +48,9 @@ cd web && pnpm build                 # 构建到 web/dist，后端自动托管
 uv run lofri review --project myrepo --base main --head feature --focus "重点看边界条件"
 ```
 
-Agent 会：`git diff base...head` → 读上下文 →（需要时）跑测试（触发审批，走沙箱）→ 写 `review.md`（结论/摘要/分级问题/测试建议）→ finish。产物可在任务详情预览或下载。当前只本地产出 `review.md`，尚未回写 GitHub/GitLab Review API。
+Agent 会：`git diff base...head` → 读上下文 →（需要时）跑测试（触发审批，走沙箱）→ 调用 `review_submit` 提交结构化评审（verdict / 分级 comments / 测试建议），自动生成 `review.json` 与 `review.md` → finish。任务详情直接渲染 verdict、comment 级别/文件行号/建议；产物可预览或下载。
+
+![结构化评审](docs/screenshots/review-result.png)
 
 ## 沙箱与信任等级
 

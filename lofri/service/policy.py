@@ -18,6 +18,7 @@ TOOL_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "fs_list": ("fs.read",),
     "fs_write": ("fs.write",),
     "finish": (),
+    "review_submit": (),
     "shell_exec": ("exec",),
     "git": ("vcs.read",),
 }
@@ -27,6 +28,7 @@ TOOL_RISK: dict[str, str] = {
     "fs_list": "read",
     "fs_write": "write",
     "finish": "none",
+    "review_submit": "none",
     "shell_exec": "exec",
     "git": "write",
 }
@@ -83,7 +85,7 @@ def evaluate(tool: str, args: dict[str, Any], policy: dict[str, Any] | None = No
         if capability not in capabilities:
             return _deny(f"capability not granted: {capability}", risk)
 
-    if tool == "finish" or tool in {"fs_read", "fs_list", "fs_write"}:
+    if tool == "finish" or tool in {"fs_read", "fs_list", "fs_write", "review_submit"}:
         return ToolDecision(kind="allow", risk=risk)
 
     if tool == "shell_exec":

@@ -112,6 +112,45 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "review_submit",
+            "description": "Submit structured PR review; writes review.json + review.md.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "verdict": {
+                        "type": "string",
+                        "enum": ["approve", "request_changes", "comment"],
+                    },
+                    "summary": {"type": "string"},
+                    "comments": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file": {"type": "string"},
+                                "line": {"type": "integer"},
+                                "severity": {
+                                    "type": "string",
+                                    "enum": ["blocker", "major", "minor"],
+                                },
+                                "message": {"type": "string"},
+                                "suggestion": {"type": "string"},
+                            },
+                            "required": ["file", "severity", "message"],
+                        },
+                    },
+                    "test_suggestions": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                },
+                "required": ["verdict", "summary", "comments"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "finish",
             "description": "Finish the task and report a short summary. Call once at the end.",
             "parameters": {
@@ -168,6 +207,111 @@ def _decorate(result: dict[str, Any], sandbox: Any) -> dict[str, Any]:
     if sandbox.warning:
         result.setdefault("sandbox_warning", sandbox.warning)
     return result
+
+
+_VERDICTS = {"approve", "request_changes", "comment"}
+_SEVERITIES = {"blocker", "major", "minor"}
+
+
+def _submit_review(
+    service: ThreadService,
+    thread_id: str,
+    step_id: str | None,
+    workspace: Path,
+    args: dict[str, Any],
+) -> dict[str, Any]:
+    verdict = str(args.get("verdict", "")).strip()
+    if verdict not in _VERDICTS:
+        raise ToolError(f"verdict must be one of {sorted(_VERDICTS)}")
+    summary = str(args.get("summary", "")).strip()
+    if not summary:
+        raise ToolError("summary is required")
+    raw_comments = args.get("comments")
+    if not isinstance(raw_comments, list):
+        raise ToolError("comments must be a list")
+    comments: list[dict[str, Any]] = []
+    for item in raw_comments:
+        if not isinstance(item, dict):
+            raise ToolError("each comment must be an object")
+        severity = str(item.get("severity", "")).strip()
+        if severity not in _SEVERITIES:
+            raise ToolError(f"invalid severity: {severity!r}")
+        message = str(item.get("message", "")).strip()
+        if not message:
+            raise ToolError("comment message is required")
+        comment: dict[str, Any] = {
+            "file": str(item.get("file", "")).strip(),
+            "severity": severity,
+            "message": message[:4000],
+        }
+        line = item.get("line")
+        if isinstance(line, int) and line > 0:
+            comment["line"] = line
+        suggestion = item.get("suggestion")
+        if suggestion:
+            comment["suggestion"] = str(suggestion)[:2000]
+        comments.append(comment)
+    suggestions = args.get("test_suggestions") or []
+    if not isinstance(suggestions, list):
+        raise ToolError("test_suggestions must be a list")
+    review = {
+        "version": 1,
+        "verdict": verdict,
+        "summary": summary[:4000],
+        "comments": comments,
+        "test_suggestions": [str(item)[:1000] for item in suggestions],
+    }
+    payload = json.dumps(review, ensure_ascii=False, indent=2)
+    markdown = _render_review_md(review)
+    artifacts: list[dict[str, Any]] = []
+    for name, content in (("review.json", payload), ("review.md", markdown)):
+        target = _resolve(workspace, name)
+        target.write_text(content, encoding="utf-8")
+        artifact_id = service.write_artifact(thread_id, step_id, name, content)
+        artifacts.append({"id": artifact_id, "name": name})
+    return {
+        "ok": True,
+        "verdict": verdict,
+        "comments": len(comments),
+        "artifacts": artifacts,
+    }
+
+
+def _render_review_md(review: dict[str, Any]) -> str:
+    lines = [
+        "# PR 预评审",
+        "",
+        f"## 结论：{review['verdict']}",
+        "",
+        review["summary"],
+        "",
+        "## 风险与问题",
+        "",
+    ]
+    grouped: dict[str, list[dict[str, Any]]] = {"blocker": [], "major": [], "minor": []}
+    for comment in review["comments"]:
+        grouped[comment["severity"]].append(comment)
+    for severity in ("blocker", "major", "minor"):
+        items = grouped[severity]
+        if not items:
+            continue
+        lines.append(f"### {severity}")
+        lines.append("")
+        for comment in items:
+            location = comment["file"] + (f":{comment['line']}" if comment.get("line") else "")
+            line = f"- `{location}` — {comment['message']}"
+            if comment.get("suggestion"):
+                line += f"（建议：{comment['suggestion']}）"
+            lines.append(line)
+        lines.append("")
+    lines.append("## 测试建议")
+    lines.append("")
+    if review["test_suggestions"]:
+        lines.extend(f"- {item}" for item in review["test_suggestions"])
+    else:
+        lines.append("- 无")
+    lines.append("")
+    return "\n".join(lines)
 
 
 def execute_tool(
@@ -285,6 +429,9 @@ def execute_tool(
             )
             return _decorate(result, sandbox)
         return {"ok": False, "error": f"unsupported git action: {action}"}
+
+    if name == "review_submit":
+        return _submit_review(service, thread_id, step_id, workspace, args)
 
     if name == "finish":
         return {

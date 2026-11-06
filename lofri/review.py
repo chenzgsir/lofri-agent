@@ -15,11 +15,9 @@ REVIEW_GOAL_TEMPLATE = """你是一名严格的代码评审员。请对项目 `{
 3. 只有在 diff 涉及可执行逻辑时才跑一次测试（shell_exec，会触发审批）；
    命令限制在仓库内，不要联网；不要反复重试失败命令；
    shell 命令保持单行，Windows 下不要用 `$()` 子命令。
-4. 先写 `review.md`，再调用 finish。review.md 必须包含：
-   - 结论：`approve` / `request changes` / `comment`
-   - 摘要（1-3 句）
-   - 风险与问题，按 `blocker` / `major` / `minor` 分级，引用文件与行号
-   - 测试建议
+4. 调用 review_submit 提交结构化结果（verdict / comments / test_suggestions），
+   它会自动生成 `review.json` 和 `review.md`；不要手动写这两个文件。
+   comments 必须按 `blocker` / `major` / `minor` 分级，引用文件与行号，给出具体建议。
 5. finish 的 summary 用一句话写结论；不要只回复"已完成"。
 
 约束：只评审 `{base}...{head}` 的变更；不 commit、不 push；不确定的推断要明确标注。

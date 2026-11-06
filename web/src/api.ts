@@ -57,6 +57,22 @@ export interface ArtifactText {
   truncated: boolean;
 }
 
+export interface ReviewComment {
+  file: string;
+  line?: number;
+  severity: "blocker" | "major" | "minor";
+  message: string;
+  suggestion?: string;
+}
+
+export interface ReviewArtifact {
+  version: number;
+  verdict: "approve" | "request_changes" | "comment";
+  summary: string;
+  comments: ReviewComment[];
+  test_suggestions: string[];
+}
+
 export interface Health {
   status: string;
   version: string;

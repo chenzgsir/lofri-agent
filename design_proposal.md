@@ -506,7 +506,7 @@ loop (max_steps, budget):
 
 ### 6.3 工具系统
 
-**内置工具（MVP 六个，恰好够跑研发场景）**：
+**内置工具（MVP 七个，恰好够跑研发场景）**：
 
 | 工具 | 能力 | 默认权限 |
 | --- | --- | --- |
@@ -514,6 +514,7 @@ loop (max_steps, budget):
 | `fs_write` | 写/改文件 | 允许（路径 jail；可配置为需审批） |
 | `shell_exec` | 在工作目录执行命令 | **需审批**；危险命令 deny-list 直接拒绝；超时/输出截断 |
 | `git` | status/diff/log/commit/push | status/diff/log 允许；commit/push 需审批 |
+| `review_submit` | 提交结构化 PR 评审（verdict/comments/test_suggestions） | 允许；只写 review.json/review.md artifact |
 | `http` | 发起 HTTP 请求 | 默认禁止（P1，域名白名单） |
 
 ### 6.4 沙箱分层与信任等级

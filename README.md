@@ -61,6 +61,8 @@ uv run lofri github review <thread-id> --repo owner/name --pr 123 --post
 
 也可以在任务详情"发布到 GitHub"卡片里先预览、再发布；`--inline` 会把评论挂到 diff 行（行号不在 hunk 内时 GitHub 会拒绝）。
 
+> GitHub 不允许对自己的 PR 使用 `REQUEST_CHANGES`/`APPROVE`（422）；Lofri 会自动降级为 `COMMENT`，内容与 verdict 不变。团队 PR（作者不是你）不会触发降级。
+
 ![结构化评审](docs/screenshots/review-result.png)
 ![GitHub 发布](docs/screenshots/github-publish.png)
 

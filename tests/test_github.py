@@ -113,3 +113,35 @@ def test_publish_rejects_bad_repo(
     thread_id = _review_thread(service, settings, tmp_path)
     with pytest.raises(GitHubError):
         publish_review(service, thread_id=thread_id, repo="nope", pr_number=1, dry_run=True)
+
+
+def test_publish_falls_back_to_comment_on_own_pr(
+    service: ThreadService, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    thread_id = _review_thread(service, settings, tmp_path)
+    calls: list[dict] = []
+
+    def fake_post(url: str, payload: dict, token: str, timeout_s: float) -> dict:
+        calls.append(dict(payload))
+        if len(calls) == 1:
+            raise GitHubError(
+                'GitHub API 422: {"message":"Unprocessable Entity",'
+                '"errors":["Review Can not request changes on your own pull request"]}'
+            )
+        return {"id": 10, "state": "COMMENTED", "html_url": "https://x/10"}
+
+    monkeypatch.setattr("lofri.github._post", fake_post)
+    result = publish_review(
+        service,
+        thread_id=thread_id,
+        repo="owner/repo",
+        pr_number=4,
+        token="secret-token",
+        dry_run=False,
+    )
+    assert result["ok"] is True
+    assert result["event"] == "COMMENT"
+    assert result["fallback_event"] == "COMMENT"
+    assert len(calls) == 2
+    assert calls[0]["event"] == "REQUEST_CHANGES"
+    assert calls[1]["event"] == "COMMENT"

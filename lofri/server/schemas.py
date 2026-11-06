@@ -217,6 +217,7 @@ class GitHubReviewResponse(BaseModel):
     dry_run: bool
     url: str
     event: str | None = None
+    fallback_event: str | None = None
     review_id: int | None = None
     state: str | None = None
     payload: dict[str, Any] | None = None

@@ -32,16 +32,18 @@
   - minor：缺少 docstring/类型提示
   - 测试阶段 `python -m pytest -q test_calc.py` 触发审批并获准，走 `local` 沙箱
 - 截图：`docs/screenshots/review.png`（发起页）、`docs/screenshots/review-result.png`（结构化结果）、`docs/screenshots/github-publish.png`（发布卡片）。
-- GitHub 发布：API/CLI dry-run 已验证（`repo=example/repo, pr=7` → `event=REQUEST_CHANGES`，payload 含完整 body）；真实 POST 路径已实现，但**本机未配置 GITHUB_TOKEN，未对真实 GitHub 仓库执行**。
-- 测试：**99 passed**；ruff、mypy 全绿。
+- GitHub 发布：API/CLI dry-run 已验证；**真实发布已跑通**：`chenzgsir/lofri-agnet#1` 收到评论（review id `5797156933`，state `COMMENTED`，body 2,655 字符）。
+  GitHub 不允许对自己的 PR `REQUEST_CHANGES/APPROVE`（422），实现自动降级为 `COMMENT`，内容与 verdict 不变；PR 作者是他人时仍走原事件。
+- 测试：**100 passed**；ruff、mypy 全绿。
 
 **当前边界**
 
 1. GitHub 真实发布需要 `GITHUB_TOKEN`；行内评论要求 line 落在 diff hunk 内，落在外部会 422（默认关闭行内，仅提交 summary body）。
-2. 评审结果写到仓库根目录 `review.json/review.md`，尚未自动清理/归档到 `.lofri/reviews/`。
-3. 大 diff 只有单文件 `path` 过滤，还没有自动分片/摘要；一次一个 Thread。
-4. 示例仓库是本地 `main...feature`；真实 PR 需要先把仓库拉到本地。
-5. 429 重试是固定 3 次/退避，没有全局供应商级熔断。
+2. 自己是 PR 作者时 GitHub 拒绝 `REQUEST_CHANGES/APPROVE`，Lofri 自动降级为 `COMMENT`（已实现并测试）；团队 PR 不受影响。
+3. 评审结果写到仓库根目录 `review.json/review.md`，尚未自动清理/归档到 `.lofri/reviews/`。
+4. 大 diff 只有单文件 `path` 过滤，还没有自动分片/摘要；一次一个 Thread。
+5. 示例仓库是本地 `main...feature`；真实 PR 需要先把仓库拉到本地。
+6. 429 重试是固定 3 次/退避，没有全局供应商级熔断。
 
 **下一步**
 

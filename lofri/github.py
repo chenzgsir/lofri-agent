@@ -162,11 +162,24 @@ def publish_review(
     key = token or github_token()
     if not key:
         raise GitHubError("GITHUB_TOKEN (or LOFRI_GITHUB_TOKEN) is not set")
-    response = _post(url, payload, key, timeout_s)
+    fallback = None
+    try:
+        response = _post(url, payload, key, timeout_s)
+    except GitHubError as exc:
+        # GitHub rejects APPROVE/REQUEST_CHANGES on your own PR (422).
+        # Preserve the review body but downgrade the event to COMMENT.
+        if payload["event"] != "COMMENT" and "own pull request" in str(exc):
+            payload["event"] = "COMMENT"
+            fallback = "COMMENT"
+            response = _post(url, payload, key, timeout_s)
+        else:
+            raise
     return {
         "ok": True,
         "dry_run": False,
         "url": str(response.get("html_url") or url),
+        "event": payload["event"],
+        "fallback_event": fallback,
         "review_id": response.get("id"),
         "state": response.get("state"),
     }

@@ -355,6 +355,7 @@ def create_app(
             dry_run=bool(result.get("dry_run")),
             url=str(result.get("url")),
             event=result.get("event"),
+            fallback_event=result.get("fallback_event"),
             review_id=result.get("review_id"),
             state=result.get("state"),
             payload=result.get("payload"),

@@ -7,7 +7,7 @@ from typer.testing import CliRunner
 
 from lofri.cli import app as cli_app
 from lofri.config import Settings
-from lofri.selfcheck import run_selfcheck
+from lofri.selfcheck import Check, run_selfcheck
 from lofri.service.thread_service import ThreadService
 
 
@@ -24,14 +24,29 @@ def test_selfcheck_json_output(
     settings: Settings, db: object, monkeypatch
 ) -> None:
     monkeypatch.setenv("LOFRI_HOME", str(settings.home))
+    monkeypatch.setenv("LOFRI_DB_NAME", settings.db_name)
     runner = CliRunner()
+
     result = runner.invoke(cli_app, ["selfcheck", "--json"])
     assert result.exit_code == 0, result.output
-    rows = json.loads(result.stdout)
-    assert isinstance(rows, list)
-    assert rows
-    assert {"name", "status", "detail"} <= set(rows[0])
-    assert "PASS  " not in result.stdout
+    assert result.output.strip().startswith("[")
+    assert result.output.strip().endswith("]")
+    rows = json.loads(result.output)
+    expected = [
+        {"name": check.name, "status": check.status, "detail": check.detail}
+        for check in run_selfcheck(settings)
+    ]
+    assert rows == expected
+
+    monkeypatch.setattr(
+        "lofri.selfcheck.run_selfcheck",
+        lambda *args, **kwargs: [Check("database", "FAIL", "boom")],
+    )
+    failed = runner.invoke(cli_app, ["selfcheck", "--json"])
+    assert failed.exit_code == 1
+    assert json.loads(failed.output) == [
+        {"name": "database", "status": "FAIL", "detail": "boom"}
+    ]
 
 
 def test_webhook_delivery_claim_and_prune(

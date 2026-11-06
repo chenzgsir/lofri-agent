@@ -942,13 +942,32 @@ def eval_golden(
 
 
 @app.command()
-def selfcheck() -> None:
+def selfcheck(
+    json_output: bool = typer.Option(
+        False, "--json", help="Emit a single machine-readable JSON array."
+    ),
+) -> None:
     """Non-destructive v0.2 environment/acceptance check."""
     from lofri.selfcheck import run_selfcheck
 
     checks = run_selfcheck()
-    for check in checks:
-        typer.echo(f"{check.status:<5} {check.name:<9} {check.detail}")
+    if json_output:
+        typer.echo(
+            json.dumps(
+                [
+                    {
+                        "name": check.name,
+                        "status": check.status,
+                        "detail": check.detail,
+                    }
+                    for check in checks
+                ],
+                ensure_ascii=False,
+            )
+        )
+    else:
+        for check in checks:
+            typer.echo(f"{check.status:<5} {check.name:<9} {check.detail}")
     failed = [check for check in checks if check.status == "FAIL"]
     if failed:
         raise typer.Exit(code=1)

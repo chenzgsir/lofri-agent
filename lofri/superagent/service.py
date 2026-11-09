@@ -611,6 +611,13 @@ class SuperagentService:
             f"Work on superagent ticket {ticket_id}: {ticket['title']}.\n"
             "Inspect the workspace, do the work, and finish with a concise report."
         )
+        origin_trigger_id = ticket["origin_trigger_id"]
+        if origin_trigger_id:
+            origin = repo.get_trigger(self.db.conn, str(origin_trigger_id))
+            if origin is not None:
+                details = str(_loads(origin["payload_json"]).get("body") or "")
+                if details:
+                    goal += f"\n\nRequirement:\n{details}"
         if goal_note:
             goal += f"\n\n{goal_note}"
         try:

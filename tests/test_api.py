@@ -323,3 +323,40 @@ def test_github_webhook(
     monkeypatch.delenv("GITHUB_WEBHOOK_SECRET")
     missing = client.post("/api/v1/webhooks/github", content=body, headers=headers)
     assert missing.status_code == 503
+
+
+def test_approval_auto_resume(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    thread_id = _create_thread(client)
+
+    assert service.claim(thread_id, "test-owner")
+    step_id, _attempt = service.begin_step(thread_id, 1, phase="tool")
+    decision = service.evaluate_tool(thread_id, "shell_exec", {"command": "echo hi"})
+    approval_id = service.park_tool_call(
+        thread_id,
+        step_id,
+        "shell_exec",
+        {"command": "echo hi"},
+        "call_auto",
+        decision,
+    )
+
+    decided = client.post(
+        f"/api/v1/approvals/{approval_id}/decide",
+        json={"decision": "approve", "reason": "auto", "auto_run": True},
+    )
+    assert decided.status_code == 200, decided.text
+    body = decided.json()
+    assert body["run_error"] is None
+    assert body["run_state"] in {"running", "completed"}
+
+    status = "PENDING"
+    for _ in range(100):
+        status = client.get(f"/api/v1/threads/{thread_id}").json()["status"]
+        if status in {"COMPLETED", "FAILED", "CANCELLED"}:
+            break
+        time.sleep(0.05)
+    assert status == "COMPLETED"

@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lofri.config import Settings
+from lofri.errors import ConflictError
 from lofri.llm.client import LLMResponse, ScriptedLLM, default_demo_script
 from lofri.server.app import create_app
 from lofri.service.thread_service import ThreadService
@@ -440,3 +441,35 @@ def test_approval_auto_run_false_stays_pending(
     time.sleep(0.1)
     status = client.get(f"/api/v1/threads/{thread_id}").json()["status"]
     assert status == "PENDING"
+
+
+def test_approval_auto_run_surfaces_resume_error(
+    api: tuple[TestClient, Settings, ThreadService],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client, settings, service = api
+    app = create_app(
+        settings=settings,
+        service=service,
+        llm_factory=lambda _settings: ScriptedLLM(_shell_resume_script()),
+    )
+    with TestClient(app) as client:
+        _create_project(client, tmp_path)
+        thread_id = _create_thread(client)
+        approval_id = _park_shell_approval(service, thread_id, "call_conflict")
+
+        def fail_resume(_thread_id: str) -> None:
+            raise ConflictError("previous run is still stopping")
+
+        monkeypatch.setattr(app.state.run_manager, "resume", fail_resume)
+
+        decided = client.post(
+            f"/api/v1/approvals/{approval_id}/decide",
+            json={"decision": "approve", "auto_run": True},
+        )
+        assert decided.status_code == 200, decided.text
+        body = decided.json()
+        assert body["run_state"] is None
+        assert body["run_error"] == "previous run is still stopping"
+        assert body["thread_status"] == "PENDING"

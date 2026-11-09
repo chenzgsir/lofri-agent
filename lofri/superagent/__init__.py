@@ -1,5 +1,6 @@
 """Superagent domain package (P1/P2)."""
 
+from lofri.superagent.assessor import KeywordAssessor, LLMAssessor
 from lofri.superagent.github_source import handle_github_event
 from lofri.superagent.service import SuperagentService
 from lofri.superagent.state import (
@@ -11,6 +12,8 @@ from lofri.superagent.state import (
 
 __all__ = [
     "AssignmentState",
+    "KeywordAssessor",
+    "LLMAssessor",
     "ReportKind",
     "SuperagentService",
     "TicketStage",

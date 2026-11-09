@@ -16,6 +16,7 @@ from lofri.errors import ConflictError, NotFoundError
 from lofri.service.thread_service import ThreadService
 from lofri.store import repo_superagent as repo
 from lofri.store.db import Database
+from lofri.superagent.assessor import Assessor, KeywordAssessor
 from lofri.superagent.state import (
     AssignmentState,
     ReportKind,
@@ -32,9 +33,16 @@ DECISIONS = {"accept", "stop", "ignore", "unavailable"}
 
 
 class SuperagentService:
-    def __init__(self, db: Database, threads: ThreadService) -> None:
+    def __init__(
+        self,
+        db: Database,
+        threads: ThreadService,
+        *,
+        assessor: Assessor | None = None,
+    ) -> None:
         self.db = db
         self.threads = threads
+        self.assessor: Assessor = assessor or KeywordAssessor()
 
     # ---------------------------------------------------------------- sources
     def create_source(
@@ -317,24 +325,14 @@ class SuperagentService:
             return "inferred", f"unlisted candidate {actor}"
         return None, f"not admitted: {actor or '<unknown>'}"
 
-    @staticmethod
-    def _assess(policy: Any, trigger: Any) -> list[str]:
+    def _assess(self, policy: Any, trigger: Any) -> list[str]:
         rules = _loads(policy["rules_json"])
         if not isinstance(rules, list):
             return []
-        text = str(_loads(trigger["payload_json"]).get("body") or "")
-        title = str(_loads(trigger["payload_json"]).get("title") or "")
-        haystack = f"{title}\n{text}".lower()
-        matched: list[str] = []
-        for rule in rules:
-            if not isinstance(rule, dict):
-                continue
-            keywords = rule.get("keywords") or []
-            if not isinstance(keywords, list):
-                continue
-            if any(str(keyword).lower() in haystack for keyword in keywords):
-                matched.append(str(rule.get("id") or rule.get("name") or "rule"))
-        return matched
+        payload = _loads(trigger["payload_json"])
+        text = f"{payload.get('title') or ''}\n{payload.get('body') or ''}".strip()
+        valid_rules = [rule for rule in rules if isinstance(rule, dict)]
+        return self.assessor.assess(valid_rules, text)
 
     def evaluate_with_policy(self, trigger_id: str) -> dict[str, Any]:
         """Deterministic gate + rule assessment + accept mode."""

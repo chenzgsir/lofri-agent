@@ -123,6 +123,7 @@ Acceptance criteria:
 ### 6. 仍存在的限制
 
 - Executor 会在 worktree 根目录留下一个多余的 `webhook-smoke.md`（agent 路径选择问题），但目标文件正确。
-- Assessment 仍是关键词规则；PR/CI 生命周期、admission table 编辑仍未完成。
+- Assessment 已升级为 **LLM assessor + keyword fallback**（P6.2）；provider 失败仍安全回退关键词。关键词规则仍是默认 fallback。
+- PR/CI 生命周期、admission table 编辑仍未完成。
 - 开放式“产品优化”仍需精确提示/人工 gate；全自动自升级还不成立。
 

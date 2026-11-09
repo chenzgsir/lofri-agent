@@ -477,7 +477,16 @@ def create_app(
 
     # --------------------------------------------------------------- superagent
     def _superagent() -> SuperagentService:
-        return SuperagentService(thread_service.db, thread_service)
+        assessor = None
+        try:
+            from lofri.superagent.assessor import LLMAssessor
+
+            assessor = LLMAssessor(llm_factory(resolved_settings))
+        except Exception:
+            assessor = None
+        return SuperagentService(
+            thread_service.db, thread_service, assessor=assessor
+        )
 
     @api.get("/superagent/sources")
     def superagent_sources() -> list[dict[str, Any]]:

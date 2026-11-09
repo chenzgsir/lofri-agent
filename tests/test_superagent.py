@@ -5,10 +5,13 @@ from pathlib import Path
 import pytest
 
 from lofri.errors import ConflictError, IllegalTransition, NotFoundError
+from lofri.llm.client import LLMResponse
 from lofri.service.thread_service import ThreadService
 from lofri.store.db import Database
 from lofri.superagent import (
     AssignmentState,
+    KeywordAssessor,
+    LLMAssessor,
     SuperagentService,
     TicketStage,
     TicketState,
@@ -266,6 +269,39 @@ def test_illegal_state_transitions_are_rejected() -> None:
     assert stage is TicketStage.ENDED
     assert outcome == "completed"
     assert ends is True
+
+
+class _FakeLLM:
+    name = "fake"
+    model = "fake"
+
+    def __init__(self, content: str = '{"matched_rules": ["fix-login"]}') -> None:
+        self.content = content
+
+    def chat(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
+        del messages, tools
+        return LLMResponse(message={"role": "assistant", "content": self.content})
+
+
+class _BrokenLLM:
+    name = "broken"
+    model = "broken"
+
+    def chat(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
+        del messages, tools
+        raise RuntimeError("provider down")
+
+
+def test_llm_assessor_filters_unknown_rule_ids() -> None:
+    rules = [{"id": "fix-login", "keywords": ["login"]}, {"id": "docs"}]
+    assessor = LLMAssessor(_FakeLLM('{"matched_rules": ["fix-login", "invented"]}'))
+    assert assessor.assess(rules, "please fix login") == ["fix-login"]
+
+
+def test_llm_assessor_falls_back_to_keywords_on_failure() -> None:
+    rules = [{"id": "fix-login", "keywords": ["login"]}]
+    assessor = LLMAssessor(_BrokenLLM(), fallback=KeywordAssessor())
+    assert assessor.assess(rules, "please fix login") == ["fix-login"]
 
 
 def _seed_inferred(

@@ -28,6 +28,7 @@
 ## 边界
 
 1. Assessment 目前是 **确定性关键词规则**，不是 LLM 研判；后续可替换为 LLM assessor。
+   - **P6.2 更新**：已新增 `LLMAssessor`（模型选规则 + 关键词 fallback）。
 2. Admission 只实现 `unlisted: inferred`；完整 admission table / membership sync 未做。
 3. Policy 变更不会主动通知 live Ticket；只在 resume 时重校验。
 4. CI Source 事件（check_run 等）尚未接入。

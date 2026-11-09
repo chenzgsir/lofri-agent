@@ -2,6 +2,20 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-09 · P6.2 LLM Assessment
+
+**已完成**
+
+- 新增 `lofri/superagent/assessor.py`：
+  - `KeywordAssessor` 确定性 fallback
+  - `LLMAssessor`：把 enabled rules + trigger text 交给模型，返回 matched rule ids
+  - 模型返回未知 rule id 会被过滤；模型/网络失败自动回退关键词
+- `SuperagentService` 支持注入 assessor；默认关键词，server 端在有 LLM 配置时使用 LLM assessor。
+- Eval 流程保持不变：gate 仍确定性；LLM 只参与 inferred candidate 的 assessment。
+- 全量 **151 passed**。
+
+---
+
 ## 2026-11-09 · P6.1 自我升级问题逐条修复
 
 **已完成**

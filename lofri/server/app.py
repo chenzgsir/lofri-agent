@@ -60,6 +60,8 @@ from lofri.server.schemas import (
 from lofri.service.state_machine import TERMINAL, ThreadStatus
 from lofri.service.thread_service import ThreadService, service_for
 from lofri.store.migrate import current_version
+from lofri.superagent.github_source import handle_github_event
+from lofri.superagent.service import SuperagentService
 
 DEFAULT_WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 
@@ -358,6 +360,25 @@ def create_app(
         event = request.headers.get("x-github-event", "")
         if event == "ping":
             return {"ok": True, "pong": True}
+        if event in {"issues", "issue_comment"}:
+            try:
+                payload = json.loads(body or b"{}")
+            except json.JSONDecodeError as exc:
+                raise HTTPException(status_code=400, detail="invalid JSON") from exc
+            repo = str((payload.get("repository") or {}).get("full_name") or "")
+            superagent = SuperagentService(thread_service.db, thread_service)
+            source = superagent.find_github_source(repo)
+            if source is None:
+                return {"ok": True, "ignored": "no superagent source for repo", "repo": repo}
+            result = handle_github_event(
+                superagent,
+                thread_service,
+                source,
+                payload,
+                event=event,
+                delivery_id=request.headers.get("x-github-delivery", ""),
+            )
+            return {"ok": True, "superagent": result}
         if event != "pull_request":
             return {"ok": True, "ignored": f"event:{event}"}
 

@@ -74,6 +74,23 @@ class SuperagentService:
     def list_sources(self) -> list[dict[str, Any]]:
         return [_row(row) for row in repo.list_sources(self.db.conn)]
 
+    def find_github_source(self, repo_full_name: str) -> dict[str, Any] | None:
+        for source in self.list_sources():
+            if source.get("kind") != "github":
+                continue
+            config = source.get("config") or {}
+            if config.get("repo") == repo_full_name:
+                return source
+        return None
+
+    def source_allowed(self, source_id: str) -> list[str]:
+        policy = self.latest_policy()
+        row = repo.get_source_policy(self.db.conn, source_id, int(policy["version"]))
+        if row is None:
+            return []
+        parsed = _loads(row["allowed_json"])
+        return [str(item) for item in parsed] if isinstance(parsed, list) else []
+
     # ---------------------------------------------------------------- policies
     def create_policy(
         self, mode: str = "observe", rules: list[dict[str, Any]] | None = None
@@ -316,6 +333,10 @@ class SuperagentService:
             _row(row)
             for row in repo.list_tickets(self.db.conn, state=state, limit=limit)
         ]
+
+    def ticket_for_thread(self, thread_id: str) -> dict[str, Any] | None:
+        row = repo.get_ticket_for_thread(self.db.conn, thread_id)
+        return _row(row) if row is not None else None
 
     def assign_ticket(
         self,
@@ -576,8 +597,7 @@ def _row(row: Any) -> dict[str, Any]:
     return value
 
 
-def _loads(value: str | None) -> dict[str, Any]:
+def _loads(value: str | None) -> Any:
     if not value:
         return {}
-    parsed = json.loads(value)
-    return parsed if isinstance(parsed, dict) else {}
+    return json.loads(value)

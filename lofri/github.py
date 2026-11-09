@@ -133,8 +133,37 @@ def _post(url: str, payload: dict[str, Any], token: str, timeout_s: float) -> di
     return parsed if isinstance(parsed, dict) else {"raw": raw}
 
 
-def create_pull_request(
+def add_issue_comment(
     *,
+    repo: str,
+    issue_number: int,
+    body: str,
+    token: str | None = None,
+    dry_run: bool = True,
+    api_base: str | None = None,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    """Post a comment on an Issue or PR; dry-run by default."""
+    if "/" not in repo or issue_number <= 0 or not body:
+        raise GitHubError("repo, issue_number and body are required")
+    base_url = (api_base or os.environ.get("GITHUB_API_BASE", DEFAULT_API_BASE)).rstrip("/")
+    url = f"{base_url}/repos/{repo}/issues/{issue_number}/comments"
+    payload = {"body": body}
+    if dry_run:
+        return {"ok": True, "dry_run": True, "url": url, "payload": payload}
+    key = token or github_token()
+    if not key:
+        raise GitHubError("GITHUB_TOKEN (or LOFRI_GITHUB_TOKEN) is not set")
+    response = _post(url, payload, key, timeout_s)
+    return {
+        "ok": True,
+        "dry_run": False,
+        "url": str(response.get("html_url") or url),
+        "id": response.get("id"),
+    }
+
+
+def create_pull_request(    *,
     repo: str,
     head: str,
     base: str,

@@ -386,6 +386,17 @@ def get_ticket_by_origin_trigger(
     ).fetchone()
 
 
+def get_ticket_for_thread(
+    conn: sqlite3.Connection, thread_id: str
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT t.* FROM sa_tickets t"
+        " JOIN sa_subscriptions s ON s.ticket_id = t.id"
+        " WHERE s.thread_id = ? ORDER BY t.created_at DESC LIMIT 1",
+        (thread_id,),
+    ).fetchone()
+
+
 def get_ticket(conn: sqlite3.Connection, ticket_id: str) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM sa_tickets WHERE id = ?", (ticket_id,)).fetchone()
 

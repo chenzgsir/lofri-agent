@@ -323,3 +323,50 @@ def test_github_webhook(
     monkeypatch.delenv("GITHUB_WEBHOOK_SECRET")
     missing = client.post("/api/v1/webhooks/github", content=body, headers=headers)
     assert missing.status_code == 503
+
+
+def test_superagent_issue_webhook(
+    api: tuple[TestClient, Settings, ThreadService],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lofri.superagent import SuperagentService
+
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    superagent = SuperagentService(service.db, service)
+    source_id = superagent.create_source(
+        "github",
+        "owner/repo",
+        {"repo": "owner/repo", "project": "demo", "channel_dry_run": True},
+    )
+    policy = superagent.create_policy("observe", [])
+    superagent.set_source_policy(source_id, policy, allowed=["alice"])
+
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "webhook-secret")
+    payload = {
+        "action": "opened",
+        "issue": {
+            "id": 9001,
+            "number": 12,
+            "title": "Add docs",
+            "body": "Please add a quickstart",
+            "user": {"login": "alice"},
+        },
+        "repository": {"full_name": "owner/repo"},
+    }
+    body = json.dumps(payload).encode("utf-8")
+    signature = "sha256=" + hmac.new(b"webhook-secret", body, hashlib.sha256).hexdigest()
+    headers = {
+        "x-github-event": "issues",
+        "x-github-delivery": "sa-delivery-1",
+        "x-hub-signature-256": signature,
+    }
+    response = client.post("/api/v1/webhooks/github", content=body, headers=headers)
+    assert response.status_code == 202, response.text
+    result = response.json()["superagent"]
+    assert result["ok"] is True
+    assert result["ticket_id"]
+    ticket = superagent.get_ticket(result["ticket_id"])
+    assert ticket["state"] == "open"
+    assert result["channel"]["dry_run"] is True

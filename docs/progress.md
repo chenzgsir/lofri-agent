@@ -2,6 +2,41 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-09 · P2 GitHub Source 垂直切片
+
+**目标**：GitHub Issue/comment → Trigger → allowlist Eval → Ticket → Assignment → Executor Thread → Channel 回执。
+
+**已完成**
+
+- GitHub webhook `issues` / `issue_comment` 接入 Superagent Source。
+- Trigger 按 delivery 幂等；issue_comment 归并到同一 Ticket，不重复建单。
+- allowlist actor 才 accept；非 allowlist 记录 ignore。
+- Assignment 复用现有 ThreadService 创建 Executor Thread。
+- 可选 worktree 隔离：`repo_workspace + worktree_root` 每个 Ticket 独立 worktree/project；follow-up 复用。
+- Channel 回执 `add_issue_comment`，默认 dry-run。
+- 详见 [docs/superagent-p2.md](./superagent-p2.md)。
+
+**验证**
+
+- `tests/test_superagent_github.py`：5 passed
+- 签名 webhook API 端到端测试
+- 全量 **138 passed**；ruff/mypy 全绿
+
+**边界**
+
+- 仅 Issue/comment；PR review/CI 事件未接。
+- 真实评论默认 dry-run。
+- 无 Eval assessment/accept mode、无 Panel。
+- 不自动启动 Executor Worker，只创建 Executor Thread。
+
+**下一步（P3）**
+
+- Eval gate + assessment + accept mode（off/observe/auto）
+- Mandate 重校验
+- PR/CI Source 事件
+
+---
+
 ## 2026-11-09 · P1 Superagent 领域核心（B 路线）
 
 **目标**：按 DSH Superagent 领域模型建立 Source → Trigger → Thread → Eval → Ticket → Assignment → Executor 的最小闭环，复用现有执行内核。

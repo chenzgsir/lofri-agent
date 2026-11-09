@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lofri.config import Settings
-from lofri.llm.client import ScriptedLLM, default_demo_script
+from lofri.llm.client import LLMResponse, ScriptedLLM, default_demo_script
 from lofri.server.app import create_app
 from lofri.service.thread_service import ThreadService
 from lofri.store import Database, apply_migrations
@@ -325,38 +325,118 @@ def test_github_webhook(
     assert missing.status_code == 503
 
 
-def test_approval_auto_resume(
+def _shell_resume_script() -> list[LLMResponse]:
+    return [
+        LLMResponse(
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_auto",
+                        "type": "function",
+                        "function": {
+                            "name": "shell_exec",
+                            "arguments": json.dumps({"command": "echo hi"}),
+                        },
+                    }
+                ],
+            },
+            finish_reason="tool_calls",
+        ),
+        LLMResponse(
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_finish_auto",
+                        "type": "function",
+                        "function": {
+                            "name": "finish",
+                            "arguments": json.dumps({"summary": "done"}),
+                        },
+                    }
+                ],
+            },
+            finish_reason="tool_calls",
+        ),
+    ]
+
+
+def _park_shell_approval(
+    service: ThreadService, thread_id: str, call_id: str
+) -> str:
+    assert service.claim(thread_id, "test-owner")
+    step_id, _attempt = service.begin_step(thread_id, 1, phase="tool")
+    decision = service.evaluate_tool(thread_id, "shell_exec", {"command": "echo hi"})
+    return service.park_tool_call(
+        thread_id,
+        step_id,
+        "shell_exec",
+        {"command": "echo hi"},
+        call_id,
+        decision,
+    )
+
+
+def test_approval_auto_resume_executes_approved_call(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    """Regression: auto_run resumes the run that executes the approved call."""
+    _client, settings, service = api
+    app = create_app(
+        settings=settings,
+        service=service,
+        llm_factory=lambda _settings: ScriptedLLM(_shell_resume_script()),
+    )
+    with TestClient(app) as client:
+        _create_project(client, tmp_path)
+        thread_id = _create_thread(client)
+        approval_id = _park_shell_approval(service, thread_id, "call_auto")
+
+        decided = client.post(
+            f"/api/v1/approvals/{approval_id}/decide",
+            json={"decision": "approve", "auto_run": True},
+        )
+        assert decided.status_code == 200, decided.text
+        body = decided.json()
+        assert body["run_error"] is None
+        assert body["run_state"] == "running"
+
+        status = "PENDING"
+        for _ in range(200):
+            status = client.get(f"/api/v1/threads/{thread_id}").json()["status"]
+            if status in {"COMPLETED", "FAILED", "CANCELLED"}:
+                break
+            time.sleep(0.05)
+        assert status == "COMPLETED", f"thread stuck at {status}"
+
+        call = service.get_tool_call("call_auto")
+        assert call is not None
+        assert call["status"] == "succeeded"
+        result = json.loads(call["result_json"])
+        assert result["returncode"] == 0
+        assert "hi" in result["stdout"]
+
+
+def test_approval_auto_run_false_stays_pending(
     api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
 ) -> None:
     client, _settings, service = api
     _create_project(client, tmp_path)
     thread_id = _create_thread(client)
-
-    assert service.claim(thread_id, "test-owner")
-    step_id, _attempt = service.begin_step(thread_id, 1, phase="tool")
-    decision = service.evaluate_tool(thread_id, "shell_exec", {"command": "echo hi"})
-    approval_id = service.park_tool_call(
-        thread_id,
-        step_id,
-        "shell_exec",
-        {"command": "echo hi"},
-        "call_auto",
-        decision,
-    )
+    approval_id = _park_shell_approval(service, thread_id, "call_no_auto")
 
     decided = client.post(
         f"/api/v1/approvals/{approval_id}/decide",
-        json={"decision": "approve", "reason": "auto", "auto_run": True},
+        json={"decision": "approve", "auto_run": False},
     )
     assert decided.status_code == 200, decided.text
     body = decided.json()
     assert body["run_error"] is None
-    assert body["run_state"] in {"running", "completed"}
+    assert body["run_state"] is None
 
-    status = "PENDING"
-    for _ in range(100):
-        status = client.get(f"/api/v1/threads/{thread_id}").json()["status"]
-        if status in {"COMPLETED", "FAILED", "CANCELLED"}:
-            break
-        time.sleep(0.05)
-    assert status == "COMPLETED"
+    time.sleep(0.1)
+    status = client.get(f"/api/v1/threads/{thread_id}").json()["status"]
+    assert status == "PENDING"

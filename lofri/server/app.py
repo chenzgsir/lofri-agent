@@ -481,6 +481,35 @@ def create_app(
     def superagent_sources() -> list[dict[str, Any]]:
         return _superagent().list_sources()
 
+    @api.get("/superagent/threads")
+    def superagent_threads(
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        return _superagent().list_threads(limit=limit)
+
+    @api.get("/superagent/threads/{thread_id}")
+    def superagent_thread(thread_id: str) -> dict[str, Any]:
+        try:
+            return _superagent().thread_detail(thread_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.get("/superagent/evals")
+    def superagent_evals(
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        return _superagent().list_evals(limit=limit)
+
+    @api.get("/superagent/attentions")
+    def superagent_attentions(
+        status: str | None = Query(default="open"),
+    ) -> list[dict[str, Any]]:
+        return _superagent().list_attentions(status=status)
+
+    @api.get("/superagent/policy")
+    def superagent_policy() -> dict[str, Any]:
+        return _superagent().latest_policy()
+
     @api.get("/superagent/tickets")
     def superagent_tickets(
         state: str | None = Query(default=None),

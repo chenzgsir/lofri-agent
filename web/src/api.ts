@@ -241,6 +241,112 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+export interface SuperagentSource {
+  id: string;
+  kind: string;
+  name: string;
+  config?: Record<string, unknown>;
+  enabled?: number;
+  read_position?: string | null;
+  created_at: string;
+}
+
+export interface SuperagentTicket {
+  id: string;
+  source_id: string;
+  mandate_id: string;
+  title: string;
+  state: "open" | "ended" | string;
+  stage: string;
+  outcome?: string | null;
+  created_at: string;
+  updated_at: string;
+  ended_at?: string | null;
+}
+
+export interface SuperagentThread {
+  id: string;
+  source_id: string;
+  external_key: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SuperagentTrigger {
+  id: string;
+  thread_id: string;
+  external_id: string;
+  kind: string;
+  actor?: string | null;
+  payload?: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SuperagentEval {
+  id: string;
+  thread_id: string;
+  policy_version: number;
+  state: string;
+  decision?: string | null;
+  strength?: string | null;
+  reason?: string | null;
+  matched_rules?: string[];
+  created_at: string;
+}
+
+export interface SuperagentAttention {
+  id: string;
+  ticket_id: string;
+  question: string;
+  status: string;
+  created_at: string;
+  answered_at?: string | null;
+  answered_by?: string | null;
+}
+
+export interface SuperagentAssignment {
+  id: string;
+  ticket_id: string;
+  executor_thread_id?: string | null;
+  state: string;
+  created_at: string;
+  started_at?: string | null;
+  ended_at?: string | null;
+}
+
+export interface SuperagentReport {
+  id: string;
+  assignment_id: string;
+  kind: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface SuperagentTicketDetail {
+  ticket: SuperagentTicket;
+  mandate?: Record<string, unknown> | null;
+  subscriptions: Array<Record<string, unknown>>;
+  assignments: SuperagentAssignment[];
+  reports: SuperagentReport[];
+  attentions: SuperagentAttention[];
+  events: Array<Record<string, unknown>>;
+}
+
+export interface SuperagentThreadDetail {
+  thread: SuperagentThread;
+  triggers: SuperagentTrigger[];
+  evals: SuperagentEval[];
+  ticket?: SuperagentTicket | null;
+}
+
+export interface SuperagentPolicy {
+  version: number;
+  mode: string;
+  rules?: Array<Record<string, unknown>>;
+  created_at: string;
+}
+
 export const api = {
   health: () => request<Health>("/health"),
   projects: () => request<Project[]>("/projects"),
@@ -257,6 +363,32 @@ export const api = {
     request<ThreadSummary>("/threads", {
       method: "POST",
       body: JSON.stringify({ project, title, goal }),
+    }),
+  superagentSources: () => request<SuperagentSource[]>("/superagent/sources"),
+  superagentTickets: (state?: string) =>
+    request<SuperagentTicket[]>(
+      `/superagent/tickets${state ? `?state=${encodeURIComponent(state)}` : ""}`,
+    ),
+  superagentTicket: (id: string) =>
+    request<SuperagentTicketDetail>(`/superagent/tickets/${id}`),
+  superagentThreads: () => request<SuperagentThread[]>("/superagent/threads?limit=200"),
+  superagentThread: (id: string) =>
+    request<SuperagentThreadDetail>(`/superagent/threads/${id}`),
+  superagentEvals: () => request<SuperagentEval[]>("/superagent/evals?limit=200"),
+  superagentAttentions: (status = "open") =>
+    request<SuperagentAttention[]>(`/superagent/attentions?status=${encodeURIComponent(status)}`),
+  superagentPolicy: () => request<SuperagentPolicy>("/superagent/policy"),
+  superagentRetry: (id: string, project?: string) =>
+    request<SuperagentAssignment>(`/superagent/tickets/${id}/retry`, {
+      method: "POST",
+      body: JSON.stringify({ project: project || null, actor: "panel" }),
+    }),
+  superagentStop: (id: string) =>
+    request<SuperagentTicket>(`/superagent/tickets/${id}/stop`, { method: "POST" }),
+  superagentAnswer: (attentionId: string, answer: string) =>
+    request<SuperagentAttention>(`/superagent/attentions/${attentionId}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ answer, actor: "panel" }),
     }),
   review: (payload: { project: string; base: string; head: string; focus?: string }) =>
     request<ReviewResult>("/review", {

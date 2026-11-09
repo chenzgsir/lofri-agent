@@ -6,6 +6,7 @@ import Dashboard from "./views/Dashboard.vue";
 import Models from "./views/Models.vue";
 import Projects from "./views/Projects.vue";
 import Review from "./views/Review.vue";
+import Superagent from "./views/Superagent.vue";
 import ThreadDetail from "./views/ThreadDetail.vue";
 import Threads from "./views/Threads.vue";
 import "./styles.css";
@@ -14,6 +15,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: "/", component: Dashboard },
+    { path: "/superagent", component: Superagent },
     { path: "/threads", component: Threads },
     { path: "/threads/:id", component: ThreadDetail },
     { path: "/review", component: Review },

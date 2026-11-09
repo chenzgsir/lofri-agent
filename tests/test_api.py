@@ -404,6 +404,15 @@ def test_superagent_ticket_api(
     assert detail.status_code == 200
     assert detail.json()["ticket"]["id"] == ticket_id
 
+    thread_list = client.get("/api/v1/superagent/threads")
+    assert thread_list.status_code == 200
+    assert thread_list.json()[0]["id"] == thread_id
+    thread_detail = client.get(f"/api/v1/superagent/threads/{thread_id}")
+    assert thread_detail.status_code == 200
+    assert thread_detail.json()["ticket"]["id"] == ticket_id
+    assert client.get("/api/v1/superagent/evals").status_code == 200
+    assert client.get("/api/v1/superagent/policy").status_code == 200
+
     reported = client.post(
         f"/api/v1/superagent/assignments/{assignment['assignment_id']}/reports",
         json={"kind": "blocked", "summary": "need choice", "question": "Which DB?"},
@@ -411,6 +420,9 @@ def test_superagent_ticket_api(
     assert reported.status_code == 200, reported.text
     attention_id = reported.json()["attention_id"]
     assert attention_id
+    pending_attentions = client.get("/api/v1/superagent/attentions?status=open")
+    assert pending_attentions.status_code == 200
+    assert any(item["id"] == attention_id for item in pending_attentions.json())
 
     answered = client.post(
         f"/api/v1/superagent/attentions/{attention_id}/answer",

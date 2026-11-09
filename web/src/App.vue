@@ -21,8 +21,9 @@ const theme = computed(() => (dark.value ? darkTheme : null));
 const health = ref<Health | null>(null);
 
 const menu = [
+  { label: "Superagent", key: "/superagent" },
   { label: "仪表盘", key: "/" },
-  { label: "任务", key: "/threads" },
+  { label: "Sessions", key: "/threads" },
   { label: "预评审", key: "/review" },
   { label: "审批", key: "/approvals" },
   { label: "项目", key: "/projects" },

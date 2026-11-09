@@ -2,6 +2,39 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-09 · P5 Superagent Panel
+
+**目标**：提供异常驱动的 Superagent Panel，替换“任务列表”为主入口。
+
+**已完成**
+
+- 新页面 `/superagent`：Overview / Source / Trigger / Eval / Execution / Settings。
+- 导航新增 Superagent；原“任务”改为 Sessions（Executor 调试入口）。
+- Overview 展示 Open Tickets、需要人、Attention、Sources 与待处理列表。
+- Execution 支持 Ticket 详情、Assignment、Attention 回答、retry/stop。
+- 使用 P4 API；新增只读 threads/evals/attentions/policy API。
+- 详见 [docs/superagent-p5.md](./superagent-p5.md)。
+
+**验证**
+
+- `pnpm build` 成功。
+- Chromium headless 实际渲染并截图：`docs/screenshots/superagent-panel.png`。
+- 后端 API 测试；全量 **146 passed**；ruff/mypy 全绿。
+
+**边界**
+
+- Panel 只读 + ticket 操作；无 Source/Policy 编辑 UI。
+- Trigger/Eval 只读；无手动 re-evaluate。
+- 旧 Sessions 页面保留为调试入口。
+
+**下一步（P6）**
+
+- Source 配置 UI、Policy 编辑/accept mode 切换
+- 真实 GitHub 端到端演练
+- 最终验收文档与演示脚本
+
+---
+
 ## 2026-11-09 · P4 Assignment 恢复、Attention 与 Ticket API
 
 **目标**：让 Ticket 在失败/重启后可继续，并暴露 Panel 所需的 API。

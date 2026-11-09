@@ -170,6 +170,29 @@ class SuperagentService:
     def list_triggers(self, thread_id: str) -> list[dict[str, Any]]:
         return [_row(row) for row in repo.list_triggers(self.db.conn, thread_id)]
 
+    def list_evals(self, limit: int = 100) -> list[dict[str, Any]]:
+        return [
+            _row(row) for row in repo.list_all_evals(self.db.conn, limit=limit)
+        ]
+
+    def list_attentions(self, status: str | None = "open") -> list[dict[str, Any]]:
+        return [
+            _row(row)
+            for row in repo.list_all_attentions(self.db.conn, status=status)
+        ]
+
+    def thread_detail(self, thread_id: str) -> dict[str, Any]:
+        thread = self.get_thread(thread_id)
+        return {
+            "thread": thread,
+            "triggers": self.list_triggers(thread_id),
+            "evals": [
+                _row(row)
+                for row in repo.list_evals(self.db.conn, thread_id)
+            ],
+            "ticket": self.ticket_for_thread(thread_id),
+        }
+
     # ----------------------------------------------------------------- triggers
     def ingest_trigger(
         self,

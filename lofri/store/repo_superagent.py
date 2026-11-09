@@ -275,6 +275,14 @@ def list_evals(conn: sqlite3.Connection, thread_id: str) -> list[sqlite3.Row]:
     )
 
 
+def list_all_evals(conn: sqlite3.Connection, limit: int = 100) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM sa_evals ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+    )
+
+
 def create_decision(
     conn: sqlite3.Connection,
     *,
@@ -625,6 +633,21 @@ def list_attentions(
             "SELECT * FROM sa_attentions WHERE ticket_id = ? ORDER BY created_at",
             (ticket_id,),
         ).fetchall()
+    )
+
+
+def list_all_attentions(
+    conn: sqlite3.Connection, *, status: str | None = "open"
+) -> list[sqlite3.Row]:
+    if status:
+        return list(
+            conn.execute(
+                "SELECT * FROM sa_attentions WHERE status = ? ORDER BY created_at",
+                (status,),
+            ).fetchall()
+        )
+    return list(
+        conn.execute("SELECT * FROM sa_attentions ORDER BY created_at").fetchall()
     )
 
 

@@ -224,6 +224,30 @@ class GitHubReviewResponse(BaseModel):
     payload: dict[str, Any] | None = None
 
 
+class SuperagentRetryRequest(BaseModel):
+    project: str | None = None
+    actor: str = "person"
+
+
+class SuperagentRestartRequest(BaseModel):
+    project: str | None = None
+    recovery_note: str = (
+        "Host restarted; verify the workspace before repeating work."
+    )
+
+
+class SuperagentReportRequest(BaseModel):
+    kind: str = Field(pattern="^(progress|waiting|ready|blocked|failed|dropped)$")
+    summary: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+    question: str | None = None
+
+
+class SuperagentAnswerRequest(BaseModel):
+    answer: str = Field(min_length=1)
+    actor: str = "person"
+
+
 class HealthOut(BaseModel):
     status: str
     version: str

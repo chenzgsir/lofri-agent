@@ -503,6 +503,21 @@ def list_assignments(conn: sqlite3.Connection, ticket_id: str) -> list[sqlite3.R
     )
 
 
+def list_all_assignments(
+    conn: sqlite3.Connection, *, state: str | None = None
+) -> list[sqlite3.Row]:
+    if state:
+        return list(
+            conn.execute(
+                "SELECT * FROM sa_assignments WHERE state = ? ORDER BY created_at",
+                (state,),
+            ).fetchall()
+        )
+    return list(
+        conn.execute("SELECT * FROM sa_assignments ORDER BY created_at").fetchall()
+    )
+
+
 def running_assignment(conn: sqlite3.Connection, ticket_id: str) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM sa_assignments WHERE ticket_id = ? AND state IN ('pending', 'running')"
@@ -586,6 +601,46 @@ def create_attention(
         (attention_id, ticket_id, question, now or utcnow_iso()),
     )
     return attention_id
+
+
+def get_attention(conn: sqlite3.Connection, attention_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sa_attentions WHERE id = ?", (attention_id,)
+    ).fetchone()
+
+
+def list_attentions(
+    conn: sqlite3.Connection, ticket_id: str, *, status: str | None = "open"
+) -> list[sqlite3.Row]:
+    if status:
+        return list(
+            conn.execute(
+                "SELECT * FROM sa_attentions WHERE ticket_id = ? AND status = ?"
+                " ORDER BY created_at",
+                (ticket_id, status),
+            ).fetchall()
+        )
+    return list(
+        conn.execute(
+            "SELECT * FROM sa_attentions WHERE ticket_id = ? ORDER BY created_at",
+            (ticket_id,),
+        ).fetchall()
+    )
+
+
+def answer_attention(
+    conn: sqlite3.Connection,
+    attention_id: str,
+    *,
+    answered_by: str,
+    now: str | None = None,
+) -> bool:
+    cursor = conn.execute(
+        "UPDATE sa_attentions SET status = 'answered', answered_at = ?, answered_by = ?"
+        " WHERE id = ? AND status = 'open'",
+        (now or utcnow_iso(), answered_by, attention_id),
+    )
+    return cursor.rowcount == 1
 
 
 def add_event(

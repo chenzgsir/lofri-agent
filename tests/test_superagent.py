@@ -179,6 +179,56 @@ def test_ended_ticket_can_resume_and_assign_again(
     assert len(sa.ticket_detail(ticket_id)["assignments"]) == 2
 
 
+def test_retry_after_blocked_creates_new_assignment(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _source, _thread_id, trigger_id = _seed(sa, service, tmp_path)
+    ticket_id = sa.evaluate(trigger_id)["ticket_id"]
+    first = sa.assign_ticket(ticket_id, project_name="demo")
+    sa.report(first["assignment_id"], kind="blocked", summary="need access")
+    assert sa.get_ticket(ticket_id)["stage"] == TicketStage.PERSON_BLOCKED.value
+    retried = sa.retry_ticket(ticket_id)
+    assert retried["assignment_id"] != first["assignment_id"]
+    assert sa.get_ticket(ticket_id)["stage"] == TicketStage.WORKING.value
+
+
+def test_recover_running_assignment_keeps_ticket_retryable(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _source, _thread_id, trigger_id = _seed(sa, service, tmp_path)
+    ticket_id = sa.evaluate(trigger_id)["ticket_id"]
+    assignment = sa.assign_ticket(ticket_id, project_name="demo")
+    recovered = sa.recover_assignments()
+    assert recovered == [assignment["assignment_id"]]
+    ticket = sa.get_ticket(ticket_id)
+    assert ticket["state"] == TicketState.OPEN.value
+    assert ticket["stage"] == TicketStage.PERSON_FAILED.value
+    detail = sa.ticket_detail(ticket_id)
+    assert detail["assignments"][0]["state"] == AssignmentState.ENDED.value
+    retried = sa.retry_ticket(ticket_id)
+    assert retried["state"] == AssignmentState.RUNNING.value
+
+
+def test_attention_answer_returns_ticket_to_queue(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _source, _thread_id, trigger_id = _seed(sa, service, tmp_path)
+    ticket_id = sa.evaluate(trigger_id)["ticket_id"]
+    assignment = sa.assign_ticket(ticket_id, project_name="demo")
+    reported = sa.report(
+        assignment["assignment_id"],
+        kind="blocked",
+        summary="need a decision",
+        question="Use MySQL or Postgres?",
+    )
+    attention_id = reported["attention_id"]
+    assert attention_id is not None
+    assert sa.get_ticket(ticket_id)["stage"] == TicketStage.PERSON_ANSWER.value
+    answered = sa.answer_attention(attention_id, answer="Postgres", actor="alice")
+    assert answered["status"] == "answered"
+    assert sa.get_ticket(ticket_id)["stage"] == TicketStage.WORKING_QUEUED.value
+
+
 def test_illegal_state_transitions_are_rejected() -> None:
     with pytest.raises(IllegalTransition):
         ticket_transition(TicketState.ENDED, "complete")

@@ -517,6 +517,7 @@ class SuperagentService:
         *,
         project_name: str,
         actor: str = "system",
+        goal_note: str | None = None,
     ) -> dict[str, Any]:
         with self.db.transaction() as conn:
             ticket = repo.get_ticket(conn, ticket_id)
@@ -537,14 +538,17 @@ class SuperagentService:
             )
         # Create the Executor Session outside the assignment transaction; the
         # ThreadService owns its own transaction and event log.
+        goal = (
+            f"Work on superagent ticket {ticket_id}: {ticket['title']}.\n"
+            "Inspect the workspace, do the work, and finish with a concise report."
+        )
+        if goal_note:
+            goal += f"\n\n{goal_note}"
         try:
             executor_thread_id = self.threads.create_thread(
                 project_name=project_name,
                 title=f"[ticket] {ticket['title']}",
-                goal=(
-                    f"Work on superagent ticket {ticket_id}: {ticket['title']}.\n"
-                    "Inspect the workspace, do the work, and finish with a concise report."
-                ),
+                goal=goal,
             )
         except Exception:
             with self.db.transaction() as conn:
@@ -598,6 +602,7 @@ class SuperagentService:
         kind: str,
         summary: str = "",
         payload: dict[str, Any] | None = None,
+        question: str | None = None,
     ) -> dict[str, Any]:
         report = ReportKind(kind)
         with self.db.transaction() as conn:
@@ -622,6 +627,12 @@ class SuperagentService:
                 payload=payload,
             )
             stage, outcome, ends = report_effect(report)
+            attention_id: str | None = None
+            if report is ReportKind.BLOCKED and question:
+                attention_id = repo.create_attention(
+                    conn, ticket_id=str(ticket["id"]), question=question
+                )
+                stage = TicketStage.PERSON_ANSWER
             if ends:
                 repo.update_assignment(
                     conn,
@@ -654,6 +665,7 @@ class SuperagentService:
                     "kind": report.value,
                     "stage": stage.value,
                     "outcome": outcome,
+                    "attention_id": attention_id,
                 },
             )
             return {
@@ -663,6 +675,7 @@ class SuperagentService:
                 "ticket_state": ticket_state,
                 "stage": stage.value,
                 "outcome": outcome,
+                "attention_id": attention_id,
             }
 
     def resume_ticket(self, ticket_id: str, *, actor: str = "person") -> dict[str, Any]:
@@ -727,6 +740,163 @@ class SuperagentService:
             )
             return _row(repo.get_ticket(conn, ticket_id))
 
+    def _ticket_project(self, ticket_id: str) -> str:
+        detail = self.ticket_detail(ticket_id)
+        for assignment in reversed(detail["assignments"]):
+            thread_id = assignment.get("executor_thread_id")
+            if not thread_id:
+                continue
+            thread = self.threads.get_thread(str(thread_id))
+            if thread is not None:
+                return str(thread["project_name"])
+        return ""
+
+    def retry_ticket(
+        self,
+        ticket_id: str,
+        *,
+        project_name: str | None = None,
+        actor: str = "person",
+    ) -> dict[str, Any]:
+        ticket = self.get_ticket(ticket_id)
+        if ticket["state"] != TicketState.OPEN.value:
+            raise ConflictError(f"ticket is {ticket['state']}, expected open")
+        if ticket["stage"] not in {
+            TicketStage.PERSON_BLOCKED.value,
+            TicketStage.PERSON_FAILED.value,
+            TicketStage.PERSON_ANSWER.value,
+            TicketStage.WORKING_QUEUED.value,
+            TicketStage.IDLE.value,
+        }:
+            raise ConflictError(f"ticket is not retryable in stage {ticket['stage']}")
+        project = project_name or self._ticket_project(ticket_id)
+        if not project:
+            raise ConflictError("ticket has no executor project to retry")
+        return self.assign_ticket(ticket_id, project_name=project, actor=actor)
+
+    def restart_assignment(
+        self,
+        assignment_id: str,
+        *,
+        project_name: str | None = None,
+        recovery_note: str = "Host restarted; verify the workspace before repeating work.",
+        actor: str = "recovery",
+    ) -> dict[str, Any]:
+        assignment = repo.get_assignment(self.db.conn, assignment_id)
+        if assignment is None:
+            raise NotFoundError(f"assignment not found: {assignment_id}")
+        ticket_id = str(assignment["ticket_id"])
+        ticket = self.get_ticket(ticket_id)
+        if ticket["state"] != TicketState.OPEN.value:
+            raise ConflictError(f"ticket is {ticket['state']}, expected open")
+        project = project_name or self._ticket_project(ticket_id)
+        if not project:
+            raise ConflictError("assignment has no executor project")
+        with self.db.transaction() as conn:
+            current = repo.get_assignment(conn, assignment_id)
+            assert current is not None
+            if current["state"] != AssignmentState.ENDED.value:
+                trigger = "cancel" if current["state"] == "pending" else "end"
+                repo.update_assignment(
+                    conn,
+                    assignment_id,
+                    state=assignment_transition(current["state"], trigger).value,
+                    ended_at=utcnow_iso(),
+                )
+            repo.add_event(
+                conn,
+                ticket_id=ticket_id,
+                thread_id=None,
+                type="assignment.restarted",
+                actor=actor,
+                payload={"assignment_id": assignment_id},
+            )
+        return self.assign_ticket(
+            ticket_id,
+            project_name=project,
+            actor=actor,
+            goal_note=recovery_note,
+        )
+
+    def recover_assignments(self) -> list[str]:
+        """Fail active Assignments after a host restart, keeping Tickets retryable."""
+        recovered: list[str] = []
+        for assignment in repo.list_all_assignments(self.db.conn, state="running"):
+            assignment_id = str(assignment["id"])
+            ticket_id = str(assignment["ticket_id"])
+            try:
+                self.report(
+                    assignment_id,
+                    kind="failed",
+                    summary="host restarted",
+                    payload={"recovered": True},
+                )
+            except ConflictError:
+                continue
+            recovered.append(assignment_id)
+            with self.db.transaction() as conn:
+                repo.add_event(
+                    conn,
+                    ticket_id=ticket_id,
+                    thread_id=None,
+                    type="assignment.recovered",
+                    actor="recovery",
+                    payload={"assignment_id": assignment_id},
+                )
+        return recovered
+
+    def create_attention(self, ticket_id: str, question: str) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            attention_id = repo.create_attention(
+                conn, ticket_id=ticket_id, question=question
+            )
+            repo.update_ticket(
+                conn,
+                ticket_id,
+                state=TicketState.OPEN.value,
+                stage=TicketStage.PERSON_ANSWER.value,
+                outcome=None,
+                ended_at=None,
+            )
+            repo.add_event(
+                conn,
+                ticket_id=ticket_id,
+                thread_id=None,
+                type="attention.created",
+                payload={"attention_id": attention_id, "question": question},
+            )
+            return _row(repo.get_attention(conn, attention_id))
+
+    def answer_attention(
+        self, attention_id: str, *, answer: str, actor: str = "person"
+    ) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            attention = repo.get_attention(conn, attention_id)
+            if attention is None:
+                raise NotFoundError(f"attention not found: {attention_id}")
+            if not repo.answer_attention(conn, attention_id, answered_by=actor):
+                raise ConflictError(f"attention already answered: {attention_id}")
+            ticket_id = str(attention["ticket_id"])
+            ticket = repo.get_ticket(conn, ticket_id)
+            if ticket is not None and ticket["stage"] == TicketStage.PERSON_ANSWER.value:
+                repo.update_ticket(
+                    conn,
+                    ticket_id,
+                    state=TicketState.OPEN.value,
+                    stage=TicketStage.WORKING_QUEUED.value,
+                    outcome=None,
+                    ended_at=None,
+                )
+            repo.add_event(
+                conn,
+                ticket_id=ticket_id,
+                thread_id=None,
+                type="attention.answered",
+                actor=actor,
+                payload={"attention_id": attention_id, "answer": answer},
+            )
+            return _row(repo.get_attention(conn, attention_id))
+
     def _mandate_valid(self, conn: Any, ticket: Any) -> bool:
         mandate = repo.get_mandate(conn, str(ticket["mandate_id"]))
         if mandate is None:
@@ -768,6 +938,12 @@ class SuperagentService:
             ],
             "assignments": [_row(row) for row in assignments],
             "reports": reports,
+            "attentions": [
+                _row(row)
+                for row in repo.list_attentions(
+                    self.db.conn, ticket_id, status=None
+                )
+            ],
             "events": [_row(row) for row in repo.list_events(self.db.conn, ticket_id=ticket_id)],
         }
 

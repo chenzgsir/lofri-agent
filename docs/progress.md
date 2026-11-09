@@ -2,6 +2,37 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-09 · P4 Assignment 恢复、Attention 与 Ticket API
+
+**目标**：让 Ticket 在失败/重启后可继续，并暴露 Panel 所需的 API。
+
+**已完成**
+
+- `retry_ticket` / `restart_assignment` / `recover_assignments`。
+- Recover 把 running Assignment 标记 failed，Ticket 保持 open + person/failed，人工 retry。
+- Attention：blocked report 带 question 时创建；回答后回 working/queued。
+- Ticket/Source/Attention/Action API 全套。
+- 详见 [docs/superagent-p4.md](./superagent-p4.md)。
+
+**验证**
+
+- retry / recover / attention 测试。
+- Ticket API 全链路测试。
+- 全量 **146 passed**；ruff/mypy 全绿。
+
+**边界**
+
+- Recover 不自动重跑；需 retry。
+- PR/CI 生命周期未建模；ready 仍直接 completed。
+- 无 Panel；无 worker 自动上报 Report 桥接。
+
+**下一步（P5）**
+
+- Panel：Overview / Source / Trigger / Eval / Execution / Settings
+- 旧任务 UI 降级为 Executor Sessions 调试页
+
+---
+
 ## 2026-11-09 · P3 Eval Policy、Mandate 重校验与 PR Review Source
 
 **目标**：把显式 allowlist 升级为 gate + assessment + accept mode，并补 PR review 事件。

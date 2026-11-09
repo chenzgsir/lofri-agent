@@ -53,6 +53,10 @@ from lofri.server.schemas import (
     RunRequest,
     RunStatusOut,
     StepOut,
+    SuperagentAnswerRequest,
+    SuperagentReportRequest,
+    SuperagentRestartRequest,
+    SuperagentRetryRequest,
     TestLlmResponse,
     ThreadSummary,
     UseLlmRequest,
@@ -468,6 +472,100 @@ def create_app(
             "base": base_ref,
             "head": head_ref,
         }
+
+    # --------------------------------------------------------------- superagent
+    def _superagent() -> SuperagentService:
+        return SuperagentService(thread_service.db, thread_service)
+
+    @api.get("/superagent/sources")
+    def superagent_sources() -> list[dict[str, Any]]:
+        return _superagent().list_sources()
+
+    @api.get("/superagent/tickets")
+    def superagent_tickets(
+        state: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        return _superagent().list_tickets(state=state, limit=limit)
+
+    @api.get("/superagent/tickets/{ticket_id}")
+    def superagent_ticket(ticket_id: str) -> dict[str, Any]:
+        try:
+            return _superagent().ticket_detail(ticket_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.post("/superagent/tickets/{ticket_id}/retry")
+    def superagent_retry(
+        ticket_id: str, payload: SuperagentRetryRequest
+    ) -> dict[str, Any]:
+        try:
+            return _superagent().retry_ticket(
+                ticket_id, project_name=payload.project, actor=payload.actor
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ConflictError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @api.post("/superagent/tickets/{ticket_id}/stop")
+    def superagent_stop(ticket_id: str) -> dict[str, Any]:
+        try:
+            return _superagent().stop_ticket(ticket_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @api.post("/superagent/assignments/{assignment_id}/restart")
+    def superagent_restart(
+        assignment_id: str, payload: SuperagentRestartRequest
+    ) -> dict[str, Any]:
+        try:
+            return _superagent().restart_assignment(
+                assignment_id,
+                project_name=payload.project,
+                recovery_note=payload.recovery_note,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @api.post("/superagent/assignments/{assignment_id}/reports")
+    def superagent_report(
+        assignment_id: str, payload: SuperagentReportRequest
+    ) -> dict[str, Any]:
+        try:
+            return _superagent().report(
+                assignment_id,
+                kind=payload.kind,
+                summary=payload.summary,
+                payload=payload.payload,
+                question=payload.question,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ConflictError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @api.post("/superagent/attentions/{attention_id}/answer")
+    def superagent_answer(
+        attention_id: str, payload: SuperagentAnswerRequest
+    ) -> dict[str, Any]:
+        try:
+            return _superagent().answer_attention(
+                attention_id, answer=payload.answer, actor=payload.actor
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @api.post("/superagent/recover")
+    def superagent_recover() -> dict[str, Any]:
+        recovered = _superagent().recover_assignments()
+        return {"recovered": recovered}
 
     # ------------------------------------------------------------------ github
     @api.post("/github/review", response_model=GitHubReviewResponse)

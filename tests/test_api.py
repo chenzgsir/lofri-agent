@@ -370,3 +370,55 @@ def test_superagent_issue_webhook(
     ticket = superagent.get_ticket(result["ticket_id"])
     assert ticket["state"] == "open"
     assert result["channel"]["dry_run"] is True
+
+
+def test_superagent_ticket_api(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    from lofri.superagent import SuperagentService
+
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    superagent = SuperagentService(service.db, service)
+    source_id = superagent.create_source(
+        "github", "owner/api", {"repo": "owner/api", "project": "demo"}
+    )
+    policy = superagent.create_policy("observe", [])
+    superagent.set_source_policy(source_id, policy, allowed=["alice"])
+    thread_id = superagent.create_thread(source_id, "owner/api#1", "API ticket")
+    trigger_id = superagent.ingest_trigger(
+        thread_id,
+        external_id="api-1",
+        kind="issue",
+        actor="alice",
+        payload={"title": "API ticket"},
+    )["trigger_id"]
+    ticket_id = superagent.evaluate(trigger_id)["ticket_id"]
+    assignment = superagent.assign_ticket(ticket_id, project_name="demo")
+
+    listed = client.get("/api/v1/superagent/tickets")
+    assert listed.status_code == 200
+    assert any(item["id"] == ticket_id for item in listed.json())
+
+    detail = client.get(f"/api/v1/superagent/tickets/{ticket_id}")
+    assert detail.status_code == 200
+    assert detail.json()["ticket"]["id"] == ticket_id
+
+    reported = client.post(
+        f"/api/v1/superagent/assignments/{assignment['assignment_id']}/reports",
+        json={"kind": "blocked", "summary": "need choice", "question": "Which DB?"},
+    )
+    assert reported.status_code == 200, reported.text
+    attention_id = reported.json()["attention_id"]
+    assert attention_id
+
+    answered = client.post(
+        f"/api/v1/superagent/attentions/{attention_id}/answer",
+        json={"answer": "SQLite", "actor": "alice"},
+    )
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["status"] == "answered"
+
+    stopped = client.post(f"/api/v1/superagent/tickets/{ticket_id}/stop")
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["state"] == "ended"

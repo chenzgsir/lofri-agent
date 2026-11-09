@@ -67,3 +67,62 @@
 ## 当前判定
 
 **L2.5 / 半自主**：能可靠执行小范围精确修改与产品链创建，但不能独立完成开放式产品优化。
+
+---
+
+## 逐条解决（2026-11-09 收尾）
+
+### 1. Goal 包含 Ticket 描述
+
+- 已合并 `0ed49d4 fix(superagent): include ticket body in executor goal`。
+- 新增测试 `test_assignment_goal_includes_trigger_body_and_acceptance`。
+- 进一步改成结构化模板：
+
+```text
+Work on Superagent ticket ...
+Requirement:
+<body>
+Acceptance criteria:
+<acceptance or default>
+```
+
+### 2. 步数预算与任务提示词
+
+- 新增 `POST /superagent/assignments/{id}/run`，默认 `max_steps=32`。
+- Panel Execution 详情新增“运行”按钮。
+- 任务提示词现在包含标题、描述、验收标准；不再只传标题。
+
+### 3. Worker 完成/失败自动 Report
+
+- `RunManager._execute` 增加 `_report_superagent`：
+  - Executor Thread COMPLETED → Superagent `ready`
+  - FAILED/CANCELLED → Superagent `failed`
+- 新增测试 `test_superagent_executor_run_reports_ready`。
+- 实测：Ticket 自动变为 `ended/completed`，有 1 条 `ready` Report。
+
+### 4. Webhook 挂起排查
+
+- 用 `curl.exe` 重放同格式 HMAC webhook：
+  - HTTP 202，耗时 **0.129s**
+- 结论：**服务端没有阻塞**；此前 60s 挂起来自 PowerShell `Invoke-WebRequest` 客户端路径，不是产品 bug。
+
+### 5. 产品链复测
+
+使用新 Ticket：
+
+- Ticket: `tkt_01M6ZJZRR3SG3GF9G5B1Q94A28`
+- Assignment: `asg_01M6ZJZRVDVHANKTWH31AXA43Q`
+- Executor Thread: `th_01M6ZJZRVEX6E1VFGDJGNV4649`
+- 结果：**COMPLETED**，14 steps，26,784 tokens
+- 产出：`docs/webhook-smoke.md`（内容 `smoke ok`）
+- 自动 Report：`ready`
+- Ticket：`ended/completed`
+
+说明：修复后，Source → Trigger → Eval → Ticket → Assignment → Executor → Report → Ticket ended 已经可以端到端跑通。
+
+### 6. 仍存在的限制
+
+- Executor 会在 worktree 根目录留下一个多余的 `webhook-smoke.md`（agent 路径选择问题），但目标文件正确。
+- Assessment 仍是关键词规则；PR/CI 生命周期、admission table 编辑仍未完成。
+- 开放式“产品优化”仍需精确提示/人工 gate；全自动自升级还不成立。
+

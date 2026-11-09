@@ -114,6 +114,26 @@ class RunManager:
             record.error = f"{type(exc).__name__}: {exc}"
         finally:
             record.finished_at = utcnow_iso()
+            self._report_superagent(record)
+
+    def _report_superagent(self, record: RunRecord) -> None:
+        """Bridge terminal Executor Sessions back to their Superagent Assignment."""
+        try:
+            from lofri.superagent.service import SuperagentService
+
+            thread = self.service.get_thread(record.thread_id)
+            if thread is None:
+                return
+            status = str(thread["status"])
+            if status not in {"COMPLETED", "FAILED", "CANCELLED"}:
+                return
+            summary = record.error or str(thread["summary"] or "") or status
+            SuperagentService(self.service.db, self.service).report_executor(
+                record.thread_id, status, summary
+            )
+        except Exception:
+            # Reporting must never mask the Executor result.
+            return
 
     def wait(self, thread_id: str, timeout_s: float = 10.0) -> RunRecord | None:
         deadline = time.monotonic() + timeout_s

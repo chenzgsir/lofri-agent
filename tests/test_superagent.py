@@ -209,6 +209,34 @@ def test_recover_running_assignment_keeps_ticket_retryable(
     assert retried["state"] == AssignmentState.RUNNING.value
 
 
+def test_assignment_goal_includes_trigger_body_and_acceptance(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    service.ensure_project("demo", tmp_path / "workspace")
+    source_id = sa.create_source("github", "owner/goal")
+    sa.create_policy("observe", [])
+    thread_id = sa.create_thread(source_id, "owner/goal#1", "Goal ticket")
+    trigger_id = sa.ingest_trigger(
+        thread_id,
+        external_id="goal-1",
+        kind="issues",
+        actor="alice",
+        payload={
+            "title": "Goal ticket",
+            "body": "Add the health check endpoint",
+            "acceptance": "GET /health returns 200",
+        },
+    )["trigger_id"]
+    ticket_id = sa.evaluate(trigger_id)["ticket_id"]
+    assignment = sa.assign_ticket(ticket_id, project_name="demo")
+    messages = service.list_messages(assignment["executor_thread_id"])
+    goal = str(messages[0]["content"])
+    assert "Add the health check endpoint" in goal
+    assert "GET /health returns 200" in goal
+    assert "Requirement:" in goal
+    assert "Acceptance criteria:" in goal
+
+
 def test_attention_answer_returns_ticket_to_queue(
     sa: SuperagentService, service: ThreadService, tmp_path: Path
 ) -> None:

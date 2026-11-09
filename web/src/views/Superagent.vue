@@ -224,6 +224,16 @@ async function stopTicket(ticket: SuperagentTicket) {
   }
 }
 
+async function runAssignment(assignmentId: string) {
+  try {
+    await api.superagentRunAssignment(assignmentId);
+    message.success("Executor 已启动");
+    if (selectedTicket.value) await showTicket(selectedTicket.value.ticket.id);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  }
+}
+
 async function answer(attention: SuperagentAttention) {
   const text = answerText.value.trim();
   if (!text) {
@@ -416,6 +426,22 @@ function pretty(value: unknown) {
               { title: 'Assignment', key: 'id' },
               { title: 'State', key: 'state', width: 100 },
               { title: 'Executor Thread', key: 'executor_thread_id' },
+              {
+                title: '操作',
+                key: 'actions',
+                width: 120,
+                render: (row: { id: string; state: string }) =>
+                  h(
+                    NButton,
+                    {
+                      size: 'tiny',
+                      type: 'primary',
+                      disabled: row.state !== 'running',
+                      onClick: () => runAssignment(row.id),
+                    },
+                    { default: () => '运行' },
+                  ),
+              },
             ]"
             :data="selectedTicket.assignments"
             size="small"

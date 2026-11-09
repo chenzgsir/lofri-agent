@@ -405,6 +405,11 @@ export const api = {
     }),
   superagentStop: (id: string) =>
     request<SuperagentTicket>(`/superagent/tickets/${id}/stop`, { method: "POST" }),
+  superagentRunAssignment: (id: string) =>
+    request<{ assignment_id: string; executor_thread_id: string; run_state: string }>(
+      `/superagent/assignments/${id}/run`,
+      { method: "POST" },
+    ),
   superagentAnswer: (attentionId: string, answer: string) =>
     request<SuperagentAttention>(`/superagent/attentions/${attentionId}/answer`, {
       method: "POST",

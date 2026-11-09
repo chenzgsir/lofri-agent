@@ -2,6 +2,21 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-09 · P6.1 自我升级问题逐条修复
+
+**已完成**
+
+- Goal 包含 Ticket 描述并改成 Requirement/Acceptance 模板。
+- Assignment 运行 API + Panel“运行”按钮，默认 32 步。
+- Executor COMPLETED/FAILED 自动回写 Superagent Report；测试覆盖。
+- Webhook 用 curl 实测 202/0.13s；确认此前的 60s 挂起是 PowerShell 客户端路径。
+- 产品链复测：Ticket `tkt_01M6ZJZRR3SG3GF9G5B1Q94A28` 的 Executor 14 步完成，创建 `docs/webhook-smoke.md`，自动 `ready`，Ticket `ended/completed`。
+- 全量 **149 passed**。
+
+详见 [docs/lofri-selfupgrade-eval.md](./lofri-selfupgrade-eval.md) 的“逐条解决”章节。
+
+---
+
 ## 2026-11-09 · P6 Source/Policy 配置与验收
 
 **目标**：完成最终产品体验闭环与验收材料。

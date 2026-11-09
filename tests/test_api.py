@@ -372,6 +372,52 @@ def test_superagent_issue_webhook(
     assert result["channel"]["dry_run"] is True
 
 
+def test_superagent_executor_run_reports_ready(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    from lofri.superagent import SuperagentService
+
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    superagent = SuperagentService(service.db, service)
+    source_id = superagent.create_source(
+        "github", "owner/bridge", {"repo": "owner/bridge", "project": "demo"}
+    )
+    policy = superagent.create_policy("observe", [])
+    superagent.set_source_policy(source_id, policy, allowed=["alice"])
+    thread_id = superagent.create_thread(source_id, "owner/bridge#1", "Bridge ticket")
+    trigger_id = superagent.ingest_trigger(
+        thread_id,
+        external_id="bridge-1",
+        kind="issues",
+        actor="alice",
+        payload={"title": "Bridge ticket", "body": "Do the work"},
+    )["trigger_id"]
+    ticket_id = superagent.evaluate(trigger_id)["ticket_id"]
+    assignment = superagent.assign_ticket(ticket_id, project_name="demo")
+
+    started = client.post(
+        f"/api/v1/superagent/assignments/{assignment['assignment_id']}/run"
+    )
+    assert started.status_code == 200, started.text
+    assert started.json()["run_state"] == "running"
+
+    for _ in range(200):
+        thread = client.get(
+            f"/api/v1/threads/{assignment['executor_thread_id']}"
+        ).json()
+        ticket = superagent.get_ticket(ticket_id)
+        if thread["status"] == "COMPLETED" and ticket["state"] == "ended":
+            break
+        time.sleep(0.05)
+    assert thread["status"] == "COMPLETED"
+    ticket = superagent.get_ticket(ticket_id)
+    assert ticket["state"] == "ended"
+    assert ticket["outcome"] == "completed"
+    detail = superagent.ticket_detail(ticket_id)
+    assert detail["reports"][-1]["kind"] == "ready"
+
+
 def test_superagent_source_and_policy_api(
     api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
 ) -> None:

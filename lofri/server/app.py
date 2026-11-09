@@ -578,6 +578,28 @@ def create_app(
         except ConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    @api.post("/superagent/assignments/{assignment_id}/run")
+    def superagent_run_assignment(assignment_id: str) -> dict[str, Any]:
+        try:
+            assignment = _superagent().get_assignment(assignment_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        executor_thread_id = assignment.get("executor_thread_id")
+        if not executor_thread_id:
+            raise HTTPException(status_code=409, detail="assignment has no executor thread")
+        try:
+            record = run_manager.start(
+                str(executor_thread_id),
+                RunRequest(mode="agent", max_steps=32),
+            )
+        except (NotFoundError, ConflictError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {
+            "assignment_id": assignment_id,
+            "executor_thread_id": executor_thread_id,
+            "run_state": record.state,
+        }
+
     @api.post("/superagent/assignments/{assignment_id}/restart")
     def superagent_restart(
         assignment_id: str, payload: SuperagentRestartRequest

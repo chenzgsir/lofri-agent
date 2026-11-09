@@ -607,17 +607,30 @@ class SuperagentService:
             )
         # Create the Executor Session outside the assignment transaction; the
         # ThreadService owns its own transaction and event log.
-        goal = (
-            f"Work on superagent ticket {ticket_id}: {ticket['title']}.\n"
-            "Inspect the workspace, do the work, and finish with a concise report."
-        )
+        details = ""
+        acceptance = ""
         origin_trigger_id = ticket["origin_trigger_id"]
         if origin_trigger_id:
             origin = repo.get_trigger(self.db.conn, str(origin_trigger_id))
             if origin is not None:
-                details = str(_loads(origin["payload_json"]).get("body") or "")
-                if details:
-                    goal += f"\n\nRequirement:\n{details}"
+                payload = _loads(origin["payload_json"])
+                details = str(payload.get("body") or "")
+                acceptance = str(
+                    payload.get("acceptance")
+                    or payload.get("acceptance_criteria")
+                    or ""
+                )
+        acceptance_text = (
+            acceptance
+            or "Implement the requirement, verify the result, and finish with a summary."
+        )
+        goal = (
+            f"Work on Superagent ticket {ticket_id}: {ticket['title']}.\n\n"
+            "Requirement:\n"
+            f"{details or 'No description; infer the work from the title.'}\n\n"
+            "Acceptance criteria:\n"
+            f"{acceptance_text}"
+        )
         if goal_note:
             goal += f"\n\n{goal_note}"
         try:
@@ -826,6 +839,27 @@ class SuperagentService:
             if thread is not None:
                 return str(thread["project_name"])
         return ""
+
+    def get_assignment(self, assignment_id: str) -> dict[str, Any]:
+        row = repo.get_assignment(self.db.conn, assignment_id)
+        if row is None:
+            raise NotFoundError(f"assignment not found: {assignment_id}")
+        return _row(row)
+
+    def report_executor(
+        self, executor_thread_id: str, status: str, summary: str = ""
+    ) -> dict[str, Any] | None:
+        assignment = repo.get_assignment_by_executor_thread(
+            self.db.conn, executor_thread_id
+        )
+        if assignment is None:
+            return None
+        kind = "ready" if status == "COMPLETED" else "failed"
+        return self.report(
+            str(assignment["id"]),
+            kind=kind,
+            summary=summary or f"executor {status.lower()}",
+        )
 
     def retry_ticket(
         self,

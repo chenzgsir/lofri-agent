@@ -534,6 +534,16 @@ def running_assignment(conn: sqlite3.Connection, ticket_id: str) -> sqlite3.Row 
     ).fetchone()
 
 
+def get_assignment_by_executor_thread(
+    conn: sqlite3.Connection, executor_thread_id: str
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sa_assignments WHERE executor_thread_id = ?"
+        " AND state IN ('pending', 'running') ORDER BY created_at DESC LIMIT 1",
+        (executor_thread_id,),
+    ).fetchone()
+
+
 def update_assignment(
     conn: sqlite3.Connection,
     assignment_id: str,

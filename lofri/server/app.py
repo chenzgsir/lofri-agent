@@ -190,10 +190,11 @@ def create_app(
     resolved_settings = settings or get_settings()
     resolved_settings.ensure_dirs()
     thread_service = service or service_for(resolved_settings)
+    llm_factory = llm_factory or build_llm
     run_manager = RunManager(
         thread_service,
         resolved_settings,
-        llm_factory=llm_factory or build_llm,
+        llm_factory=llm_factory,
     )
     dist = Path(os.environ.get("LOFRI_WEB_DIST", str(web_dist or DEFAULT_WEB_DIST)))
 
@@ -377,7 +378,7 @@ def create_app(
             except json.JSONDecodeError as exc:
                 raise HTTPException(status_code=400, detail="invalid JSON") from exc
             repo = str((payload.get("repository") or {}).get("full_name") or "")
-            superagent = SuperagentService(thread_service.db, thread_service)
+            superagent = _superagent()
             source = superagent.find_github_source(repo)
             if source is None:
                 return {"ok": True, "ignored": "no superagent source for repo", "repo": repo}

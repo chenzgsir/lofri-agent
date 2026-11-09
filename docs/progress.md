@@ -2,6 +2,21 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-09 · P6.3 LLM Assessor 实测
+
+**已完成**
+
+- 实测 LLM assessor：无 keywords 的 rule + 未列出的 actor → `accept/inferred`，matched `health-doc`，webhook 202 / 2.67s。
+- 修复关键装配 bug：webhook 分支直接 new `SuperagentService`，绕过统一 `_superagent()` 工厂，导致 assessor 始终回退 keyword。
+- 全量 **151 passed**。
+
+**同时暴露**
+
+- 同一 Ticket 的 Executor 33 步 / 123,515 tokens 后失败，未写目标文件；Ticket 自动 `person/failed`。
+- 当前瓶颈：Executor 任务执行稳定性，而非 Eval 判断。
+
+---
+
 ## 2026-11-09 · P6.2 LLM Assessment
 
 **已完成**

@@ -51,6 +51,7 @@ class LLMAssessor:
         self.llm = llm
         self.fallback = fallback or KeywordAssessor()
         self.max_text_chars = max_text_chars
+        self.last_error: str | None = None
 
     def assess(self, rules: list[dict[str, Any]], text: str) -> list[str]:
         if not rules:
@@ -85,5 +86,6 @@ class LLMAssessor:
                 return self.fallback.assess(rules, text)
             # Never let the model invent a rule id outside the enabled set.
             return [str(item) for item in matched if str(item) in allowed_ids]
-        except Exception:
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
             return self.fallback.assess(rules, text)

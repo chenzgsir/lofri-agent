@@ -127,3 +127,36 @@ Acceptance criteria:
 - PR/CI 生命周期、admission table 编辑仍未完成。
 - 开放式“产品优化”仍需精确提示/人工 gate；全自动自升级还不成立。
 
+---
+
+## LLM Assessor 实测（P6.3）
+
+构造条件：
+
+- Policy v3，`mode=auto`
+- rule：`health-doc`，**只有 instruction，没有 keywords**
+- actor：`bob`（不在 allowlist）
+- Source：`admission.unlisted=inferred`
+
+结果：
+
+- Webhook：HTTP 202，耗时 **2.67s**（真实 LLM 调用）
+- Eval：`decision=accept`，`strength=inferred`，`matched_rules=["health-doc"]`
+- Ticket：`tkt_01M6ZMYEDSBFWKBE0H1WZQTVKH`
+- Assignment：`asg_01M6ZMYEH7GAXEK3ZSCEGNXGMK`
+- Executor：`th_01M6ZMYEH7MW8WK8D23APQFV6D`
+
+结论：
+
+- **LLM assessor 已实际生效**：关键词 fallback 不可能匹配这个无 keywords 规则，只有 LLM 语义匹配才会接受。
+- 过程中发现并修复了一个装配 bug：webhook 分支绕过统一 `_superagent()` 工厂，导致 assessor 一直回退 keyword；改为复用工厂后 LLM 生效。
+
+同一 Ticket 的 Executor 仍然失败：
+
+- 33 步 / 123,515 tokens / max steps exceeded
+- 未创建目标 `docs/healthcheck.md`
+- Ticket 被自动上报为 `person/failed`
+
+因此当前瓶颈已从“Eval 是否智能”转移到“Executor 能否在有限步数内完成任务”。
+
+

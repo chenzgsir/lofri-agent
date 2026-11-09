@@ -2,6 +2,41 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-09 · P3 Eval Policy、Mandate 重校验与 PR Review Source
+
+**目标**：把显式 allowlist 升级为 gate + assessment + accept mode，并补 PR review 事件。
+
+**已完成**
+
+- Gate：allowlist / bot list / admission `unlisted: inferred`。
+- Strength：explicit / inferred。
+- Assessment：Policy rules 的 keywords 对 title/body 做确定性匹配。
+- Accept mode：`off` / `observe` / `auto`；observe 只记录 would accept。
+- Mandate 记录 policy_version/strength/rules；resume 时 inferred Mandate 重校验。
+- `pull_request_review_comment` / `pull_request_review` 接入 Superagent Source。
+- 详见 [docs/superagent-p3.md](./superagent-p3.md)。
+
+**验证**
+
+- observe / off / auto 三种 inferred 行为测试。
+- policy 改 observe 后 resume Conflict 测试。
+- PR review comment 建 Ticket 测试。
+- 全量 **142 passed**；ruff/mypy 全绿。
+
+**边界**
+
+- Assessment 是关键词规则，不是 LLM 研判。
+- Admission 仅 `unlisted: inferred`，无完整 admission table/membership sync。
+- Policy 变更不主动通知 live Ticket，只在 resume 重校验。
+- CI Source 事件未接；无 Panel。
+
+**下一步（P4）**
+
+- Assignment/retry/restart/recovery、Report 状态机、Attention
+- PR/CI 生命周期
+
+---
+
 ## 2026-11-09 · P2 GitHub Source 垂直切片
 
 **目标**：GitHub Issue/comment → Trigger → allowlist Eval → Ticket → Assignment → Executor Thread → Channel 回执。

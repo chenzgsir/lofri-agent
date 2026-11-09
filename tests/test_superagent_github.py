@@ -84,7 +84,7 @@ def test_issue_webhook_ignores_non_allowlisted_actor(
         event="issues",
         delivery_id="delivery-2",
     )
-    assert result["ignored"] == "actor not allowlisted"
+    assert result["ignored"] == "not admitted: mallory"
     assert sa.list_tickets() == []
 
 
@@ -129,6 +129,40 @@ def test_issue_comment_uses_same_thread(
     assert second["ticket_id"] == first["ticket_id"]
     triggers = sa.list_triggers(first["thread_id"])
     assert len(triggers) == 2
+
+
+def test_pull_request_review_comment_creates_ticket(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    source_id = _source(sa, service, tmp_path)
+    source = sa.get_source(source_id)
+    payload = {
+        "action": "created",
+        "pull_request": {
+            "number": 9,
+            "title": "Refactor parser",
+            "html_url": "https://github.com/owner/repo/pull/9",
+        },
+        "comment": {
+            "id": 888,
+            "body": "Please add a regression test",
+            "user": {"login": "alice"},
+        },
+        "repository": {"full_name": "owner/repo"},
+    }
+    result = handle_github_event(
+        sa,
+        service,
+        source,
+        payload,
+        event="pull_request_review_comment",
+        delivery_id="prc-1",
+    )
+    assert result["ok"] is True
+    assert result["ticket_id"]
+    ticket = sa.get_ticket(result["ticket_id"])
+    assert ticket["title"] == "Refactor parser"
+    assert result["assignment"] is not None
 
 
 def test_worktree_source_creates_isolated_executor_project(

@@ -213,6 +213,179 @@ class SuperagentService:
             return {"trigger_id": trigger_id, "created": True}
 
     # -------------------------------------------------------------------- evals
+    def _source_policy(
+        self, conn: Any, source_id: str, policy_version: int
+    ) -> tuple[list[str], list[str], dict[str, Any]]:
+        row = repo.get_source_policy(conn, source_id, policy_version)
+        if row is None:
+            return [], [], {}
+        allowed = _loads(row["allowed_json"])
+        bots = _loads(row["bots_json"])
+        admission = _loads(row["admission_json"])
+        return (
+            [str(item) for item in allowed] if isinstance(allowed, list) else [],
+            [str(item) for item in bots] if isinstance(bots, list) else [],
+            admission if isinstance(admission, dict) else {},
+        )
+
+    def _gate(
+        self,
+        conn: Any,
+        trigger: Any,
+        thread: Any,
+        policy: Any,
+    ) -> tuple[str | None, str]:
+        allowed, bots, admission = self._source_policy(
+            conn, str(thread["source_id"]), int(policy["version"])
+        )
+        actor = str(trigger["actor"] or "")
+        addressed = bool(_loads(trigger["payload_json"]).get("addressed", True))
+        if actor in allowed and addressed:
+            return "explicit", f"allowlisted actor {actor}"
+        if actor in bots and (addressed or admission.get("bots_receive_all")):
+            return "inferred", f"bot candidate {actor}"
+        if admission.get("unlisted") == "inferred":
+            return "inferred", f"unlisted candidate {actor}"
+        return None, f"not admitted: {actor or '<unknown>'}"
+
+    @staticmethod
+    def _assess(policy: Any, trigger: Any) -> list[str]:
+        rules = _loads(policy["rules_json"])
+        if not isinstance(rules, list):
+            return []
+        text = str(_loads(trigger["payload_json"]).get("body") or "")
+        title = str(_loads(trigger["payload_json"]).get("title") or "")
+        haystack = f"{title}\n{text}".lower()
+        matched: list[str] = []
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            keywords = rule.get("keywords") or []
+            if not isinstance(keywords, list):
+                continue
+            if any(str(keyword).lower() in haystack for keyword in keywords):
+                matched.append(str(rule.get("id") or rule.get("name") or "rule"))
+        return matched
+
+    def evaluate_with_policy(self, trigger_id: str) -> dict[str, Any]:
+        """Deterministic gate + rule assessment + accept mode."""
+        with self.db.transaction() as conn:
+            trigger = repo.get_trigger(conn, trigger_id)
+            if trigger is None:
+                raise NotFoundError(f"trigger not found: {trigger_id}")
+            thread = repo.get_thread(conn, str(trigger["thread_id"]))
+            assert thread is not None
+            existing_ticket = repo.get_ticket_by_origin_trigger(conn, trigger_id)
+            if existing_ticket is not None:
+                return {
+                    "decision": "accept",
+                    "strength": "explicit",
+                    "ticket_id": str(existing_ticket["id"]),
+                    "matched_rules": [],
+                    "reason": "already accepted",
+                }
+            policy = repo.latest_policy(conn)
+            if policy is None:
+                version = repo.create_policy(conn, mode="observe", rules=[])
+                policy = repo.get_policy(conn, version)
+            assert policy is not None
+            strength, reason = self._gate(conn, trigger, thread, policy)
+            decision = "ignore"
+            matched_rules: list[str] = []
+            if strength == "explicit":
+                decision = "accept"
+            elif strength == "inferred":
+                mode = str(policy["mode"])
+                matched_rules = self._assess(policy, trigger)
+                if not matched_rules:
+                    reason = "assessment: no rule matched"
+                elif mode == "off":
+                    reason = "accept mode off"
+                elif mode == "observe":
+                    reason = "would accept (observe mode)"
+                elif mode == "auto":
+                    decision = "accept"
+                else:
+                    reason = f"unknown accept mode: {mode}"
+            eval_id = repo.create_eval(
+                conn,
+                thread_id=str(thread["id"]),
+                policy_version=int(policy["version"]),
+                decision=decision,
+                strength=strength,
+                reason=reason,
+                matched_rules=matched_rules,
+            )
+            repo.create_decision(
+                conn,
+                trigger_id=trigger_id,
+                eval_id=eval_id,
+                decision=decision,
+                strength=strength,
+                reason=reason,
+            )
+            ticket_id: str | None = None
+            if decision == "accept" and strength is not None:
+                mandate_id = repo.create_mandate(
+                    conn,
+                    policy_version=int(policy["version"]),
+                    scope={
+                        "thread_id": str(thread["id"]),
+                        "source_id": str(thread["source_id"]),
+                    },
+                    strength=strength,
+                    rules=matched_rules,
+                    sender={"actor": trigger["actor"]},
+                )
+                payload = _loads(trigger["payload_json"])
+                title = str(payload.get("title") or thread["title"])
+                ticket_id = repo.create_ticket(
+                    conn,
+                    source_id=str(thread["source_id"]),
+                    mandate_id=mandate_id,
+                    origin_trigger_id=trigger_id,
+                    origin_eval_id=eval_id,
+                    title=title,
+                    stage=TicketStage.WORKING_QUEUED.value,
+                )
+                repo.create_subscription(
+                    conn, ticket_id=ticket_id, thread_id=str(thread["id"])
+                )
+                repo.add_event(
+                    conn,
+                    ticket_id=ticket_id,
+                    thread_id=str(thread["id"]),
+                    type="ticket.created",
+                    actor=strength,
+                    payload={
+                        "mandate_id": mandate_id,
+                        "eval_id": eval_id,
+                        "trigger_id": trigger_id,
+                        "matched_rules": matched_rules,
+                    },
+                )
+            repo.add_event(
+                conn,
+                ticket_id=ticket_id,
+                thread_id=str(thread["id"]),
+                type="eval.decided",
+                payload={
+                    "eval_id": eval_id,
+                    "decision": decision,
+                    "strength": strength,
+                    "reason": reason,
+                    "matched_rules": matched_rules,
+                },
+            )
+            return {
+                "eval_id": eval_id,
+                "decision": decision,
+                "strength": strength,
+                "ticket_id": ticket_id,
+                "matched_rules": matched_rules,
+                "reason": reason,
+            }
+
     def evaluate(
         self,
         trigger_id: str,
@@ -499,6 +672,8 @@ class SuperagentService:
                 raise NotFoundError(f"ticket not found: {ticket_id}")
             if ticket["state"] != TicketState.ENDED.value:
                 raise ConflictError(f"ticket is {ticket['state']}, expected ended")
+            if not self._mandate_valid(conn, ticket):
+                raise ConflictError("mandate no longer valid under current policy")
             new_state = ticket_transition(TicketState.ENDED, "resume").value
             repo.update_ticket(
                 conn,
@@ -551,6 +726,28 @@ class SuperagentService:
                 payload={},
             )
             return _row(repo.get_ticket(conn, ticket_id))
+
+    def _mandate_valid(self, conn: Any, ticket: Any) -> bool:
+        mandate = repo.get_mandate(conn, str(ticket["mandate_id"]))
+        if mandate is None:
+            return False
+        if mandate["strength"] == "explicit":
+            return True
+        policy = repo.latest_policy(conn)
+        if policy is None or policy["mode"] != "auto":
+            return False
+        current_rules = _loads(policy["rules_json"])
+        current_ids: set[str] = set()
+        if isinstance(current_rules, list):
+            current_ids = {
+                str(rule.get("id") or rule.get("name"))
+                for rule in current_rules
+                if isinstance(rule, dict)
+            }
+        required = _loads(mandate["rules_json"])
+        if not isinstance(required, list):
+            return False
+        return all(str(rule) in current_ids for rule in required)
 
     def ticket_detail(self, ticket_id: str) -> dict[str, Any]:
         ticket = repo.get_ticket(self.db.conn, ticket_id)

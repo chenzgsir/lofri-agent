@@ -19,6 +19,8 @@ from lofri.worktree import create_worktree
 _ACTIONS = {
     "issues": {"opened", "reopened", "edited"},
     "issue_comment": {"created"},
+    "pull_request_review_comment": {"created", "edited"},
+    "pull_request_review": {"submitted", "edited"},
 }
 
 
@@ -28,6 +30,31 @@ def _issue_fields(
     action = str(payload.get("action", ""))
     if action not in _ACTIONS.get(event, set()):
         return None
+    if event in {"pull_request_review_comment", "pull_request_review"}:
+        pull = payload.get("pull_request") or {}
+        if not isinstance(pull, dict) or not isinstance(pull.get("number"), int):
+            return None
+        number = int(pull["number"])
+        title = str(pull.get("title") or f"PR #{number}")
+        if event == "pull_request_review_comment":
+            comment = payload.get("comment") or {}
+            user = comment.get("user") or {}
+            body = str(comment.get("body") or "")
+            external = f"review-comment:{comment.get('id')}"
+        else:
+            review = payload.get("review") or {}
+            user = review.get("user") or {}
+            body = str(review.get("body") or "")
+            external = f"review:{review.get('id')}"
+        actor = str(user.get("login") or "")
+        issue = {
+            "number": number,
+            "title": title,
+            "html_url": pull.get("html_url"),
+            "body": body,
+        }
+        return issue, actor, body, title, external
+
     issue = payload.get("issue") or {}
     if not isinstance(issue, dict) or not isinstance(issue.get("number"), int):
         return None
@@ -129,22 +156,6 @@ def handle_github_event(
     )
     trigger_id = str(ingested["trigger_id"])
 
-    allowed = service.source_allowed(source_id)
-    if actor not in allowed:
-        service.evaluate(
-            trigger_id,
-            decision="ignore",
-            strength="explicit",
-            reason=f"actor not in allowlist: {actor or '<unknown>'}",
-        )
-        return {
-            "ok": True,
-            "ignored": "actor not allowlisted",
-            "actor": actor,
-            "trigger_id": trigger_id,
-            "thread_id": thread_id,
-        }
-
     existing_ticket = service.ticket_for_thread(thread_id)
     follow_up = existing_ticket is not None
     ticket_id: str
@@ -153,18 +164,16 @@ def handle_github_event(
         if existing_ticket["state"] == "ended":
             service.resume_ticket(ticket_id, actor=actor)
     else:
-        accepted = service.evaluate(
-            trigger_id,
-            decision="accept",
-            strength="explicit",
-            reason=f"allowlisted request by {actor}",
-        )
-        accepted_ticket = accepted.get("ticket_id")
-        if not accepted_ticket:
+        evaluation = service.evaluate_with_policy(trigger_id)
+        accepted_ticket = evaluation.get("ticket_id")
+        if evaluation["decision"] != "accept" or not accepted_ticket:
             return {
                 "ok": True,
-                "ignored": "eval did not accept",
+                "ignored": evaluation["reason"],
+                "eval": evaluation,
+                "actor": actor,
                 "trigger_id": trigger_id,
+                "thread_id": thread_id,
             }
         ticket_id = str(accepted_ticket)
 

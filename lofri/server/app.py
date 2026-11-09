@@ -360,7 +360,12 @@ def create_app(
         event = request.headers.get("x-github-event", "")
         if event == "ping":
             return {"ok": True, "pong": True}
-        if event in {"issues", "issue_comment"}:
+        if event in {
+            "issues",
+            "issue_comment",
+            "pull_request_review_comment",
+            "pull_request_review",
+        }:
             try:
                 payload = json.loads(body or b"{}")
             except json.JSONDecodeError as exc:

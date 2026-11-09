@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from lofri.errors import IllegalTransition, NotFoundError
+from lofri.errors import ConflictError, IllegalTransition, NotFoundError
 from lofri.service.thread_service import ThreadService
 from lofri.store.db import Database
 from lofri.superagent import (
@@ -188,3 +188,69 @@ def test_illegal_state_transitions_are_rejected() -> None:
     assert stage is TicketStage.ENDED
     assert outcome == "completed"
     assert ends is True
+
+
+def _seed_inferred(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path, mode: str
+) -> tuple[str, str]:
+    service.ensure_project("demo", tmp_path / "workspace")
+    source_id = sa.create_source("github", "owner/inferred")
+    policy = sa.create_policy(
+        mode, [{"id": "fix-login", "keywords": ["login"]}]
+    )
+    sa.set_source_policy(
+        source_id,
+        policy,
+        allowed=[],
+        admission={"unlisted": "inferred"},
+    )
+    thread_id = sa.create_thread(source_id, "owner/inferred#1", "Login bug")
+    trigger_id = sa.ingest_trigger(
+        thread_id,
+        external_id="inferred-1",
+        kind="issue",
+        actor="bob",
+        payload={"title": "Login bug", "body": "please fix login"},
+    )["trigger_id"]
+    return thread_id, trigger_id
+
+
+def test_inferred_candidate_observe_records_would_accept(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _thread, trigger_id = _seed_inferred(sa, service, tmp_path, "observe")
+    result = sa.evaluate_with_policy(trigger_id)
+    assert result["decision"] == "ignore"
+    assert result["strength"] == "inferred"
+    assert result["ticket_id"] is None
+    assert "would accept" in result["reason"]
+    assert result["matched_rules"] == ["fix-login"]
+    assert sa.list_tickets() == []
+
+
+def test_inferred_candidate_off_ignores(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _thread, trigger_id = _seed_inferred(sa, service, tmp_path, "off")
+    result = sa.evaluate_with_policy(trigger_id)
+    assert result["decision"] == "ignore"
+    assert result["ticket_id"] is None
+    assert "mode off" in result["reason"]
+
+
+def test_inferred_candidate_auto_accepts_and_resume_revalidates(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _thread, trigger_id = _seed_inferred(sa, service, tmp_path, "auto")
+    result = sa.evaluate_with_policy(trigger_id)
+    assert result["decision"] == "accept"
+    assert result["strength"] == "inferred"
+    ticket_id = result["ticket_id"]
+    assert ticket_id is not None
+    assert result["matched_rules"] == ["fix-login"]
+    assignment = sa.assign_ticket(ticket_id, project_name="demo")
+    sa.report(assignment["assignment_id"], kind="ready", summary="done")
+
+    sa.create_policy("observe", [{"id": "fix-login", "keywords": ["login"]}])
+    with pytest.raises(ConflictError, match="mandate no longer valid"):
+        sa.resume_ticket(ticket_id)

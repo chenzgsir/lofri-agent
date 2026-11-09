@@ -1,0 +1,98 @@
+"""Superagent state machines: Ticket, Assignment and Report semantics.
+
+Only the service layer may call these transitions; repositories only persist the
+result. The stage vocabulary mirrors DSH 003: it answers "who is this waiting
+for", not an internal status code.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+from lofri.errors import IllegalTransition
+
+
+class TicketState(StrEnum):
+    OPEN = "open"
+    ENDED = "ended"
+
+
+class AssignmentState(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    ENDED = "ended"
+
+
+class ReportKind(StrEnum):
+    PROGRESS = "progress"
+    WAITING = "waiting"
+    READY = "ready"
+    BLOCKED = "blocked"
+    FAILED = "failed"
+    DROPPED = "dropped"
+
+
+class TicketStage(StrEnum):
+    WORKING_QUEUED = "working/queued"
+    WORKING = "working"
+    IDLE = "idle"
+    PERSON_REVIEW = "person/review"
+    PERSON_BLOCKED = "person/blocked"
+    PERSON_FAILED = "person/failed"
+    PERSON_ANSWER = "person/answer"
+    PERSON_DELIVERY = "person/delivery"
+    ENDED = "ended"
+
+
+_TICKET_TRANSITIONS: dict[tuple[TicketState, str], TicketState] = {
+    (TicketState.OPEN, "complete"): TicketState.ENDED,
+    (TicketState.OPEN, "drop"): TicketState.ENDED,
+    (TicketState.OPEN, "stop"): TicketState.ENDED,
+    (TicketState.ENDED, "resume"): TicketState.OPEN,
+}
+
+_ASSIGNMENT_TRANSITIONS: dict[tuple[AssignmentState, str], AssignmentState] = {
+    (AssignmentState.PENDING, "launch"): AssignmentState.RUNNING,
+    (AssignmentState.PENDING, "cancel"): AssignmentState.ENDED,
+    (AssignmentState.RUNNING, "end"): AssignmentState.ENDED,
+    (AssignmentState.RUNNING, "fail"): AssignmentState.ENDED,
+}
+
+
+def ticket_transition(current: TicketState | str, trigger: str) -> TicketState:
+    key = (TicketState(current), trigger)
+    try:
+        return _TICKET_TRANSITIONS[key]
+    except KeyError as exc:
+        raise IllegalTransition(str(current), trigger) from exc
+
+
+def assignment_transition(
+    current: AssignmentState | str, trigger: str
+) -> AssignmentState:
+    key = (AssignmentState(current), trigger)
+    try:
+        return _ASSIGNMENT_TRANSITIONS[key]
+    except KeyError as exc:
+        raise IllegalTransition(str(current), trigger) from exc
+
+
+def report_effect(kind: ReportKind | str) -> tuple[TicketStage, str | None, bool]:
+    """Return (ticket_stage, ticket_outcome, assignment_ends) for a report.
+
+    A progress report keeps the assignment running; every other report ends the
+    current assignment. ``ready`` completes a ticket that needs no PR review in
+    P1 (pull-request tracking arrives with the GitHub Source).
+    """
+    value = ReportKind(kind)
+    if value is ReportKind.PROGRESS:
+        return TicketStage.WORKING, None, False
+    if value is ReportKind.WAITING:
+        return TicketStage.IDLE, None, True
+    if value is ReportKind.READY:
+        return TicketStage.ENDED, "completed", True
+    if value is ReportKind.BLOCKED:
+        return TicketStage.PERSON_BLOCKED, None, True
+    if value is ReportKind.FAILED:
+        return TicketStage.PERSON_FAILED, None, True
+    return TicketStage.ENDED, "dropped", True

@@ -2,6 +2,43 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-09 · P1 Superagent 领域核心（B 路线）
+
+**目标**：按 DSH Superagent 领域模型建立 Source → Trigger → Thread → Eval → Ticket → Assignment → Executor 的最小闭环，复用现有执行内核。
+
+**已完成**
+
+| 交付 | 内容 | 文件 |
+| --- | --- | --- |
+| Schema v4 | `sa_sources/sa_triggers/sa_threads/sa_evals/sa_decisions/sa_mandates/sa_tickets/sa_subscriptions/sa_assignments/sa_reports/sa_attentions/sa_events` 等 | `migrations/0004_superagent_core.sql` |
+| Repository | 所有 Superagent SQL 集中在 store 层；trigger 幂等、ticket/assignment/report 状态持久化 | `store/repo_superagent.py` |
+| 状态机 | Ticket open/ended/resume；Assignment pending/running/ended；Report effect（progress/waiting/ready/blocked/failed/dropped） | `superagent/state.py` |
+| Service | 注册 Source、建 Thread、ingest Trigger、Eval accept/stop、Assignment、Report、Resume/Stop、Ticket detail | `superagent/service.py` |
+| 复用 Executor | Assignment 通过 `ThreadService` 创建现有 Lofri Thread，不重写 worker/工具/沙箱 | `superagent/service.py` |
+| 不变量 | 同一 Trigger 只接受一次；Assignment 创建失败结束为 ended；stop 结束活跃 Assignment | service/test |
+
+**验证**
+
+- `tests/test_superagent.py`：9 passed（含幂等、ready 结束、blocked 保持 open、resume 后重新派工、非法迁移、创建失败清理）。
+- 全量 **132 passed**；ruff/mypy 全绿；schema v4 迁移幂等。
+
+**边界（P1 刻意未做）**
+
+1. 没有 Source adapter（GitHub/Feishu）与真实 webhook intake；Trigger 目前手工/测试注入。
+2. 没有 Eval gate/assessment/Policy 规则；显式 accept 直接创建 Ticket。
+3. 没有 Panel/API；现有 `/threads` UI 仍是调试入口。
+4. `ready` 直接结束 Ticket（尚无 PR review 生命周期）。
+5. `resume` 尚未重新校验 Mandate/Policy。
+
+**下一步（P2）**
+
+- GitHub Source 垂直切片：Issue/PR comment → Trigger → Thread
+- 显式 allowlist Eval → Ticket → Assignment → Executor Thread
+- 完成后通过 Channel 回 PR/Issue
+- 真实端到端测试
+
+---
+
 ## 2026-11-06 · M10 黄金任务集 + Dogfood PR #2/#3
 
 **目标**：把"可评测"和"能用自己改自己"变成可执行证据。

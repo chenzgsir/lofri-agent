@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import sqlite3
 
@@ -15,6 +15,15 @@ EXPECTED_TABLES = {
     "messages",
     "model_configs",
     "projects",
+    "sa_assignments",
+    "sa_evals",
+    "sa_mandates",
+    "sa_reports",
+    "sa_sources",
+    "sa_subscriptions",
+    "sa_threads",
+    "sa_tickets",
+    "sa_triggers",
     "steps",
     "threads",
     "tool_calls",
@@ -24,14 +33,14 @@ EXPECTED_TABLES = {
 
 
 def test_migrate_creates_schema(db: Database) -> None:
-    assert current_version(db.conn) == 3
+    assert current_version(db.conn) == 4
     assert {name for name in db.table_names() if not name.startswith("sqlite_")} >= EXPECTED_TABLES
 
 
 def test_migrate_is_idempotent(db: Database) -> None:
-    assert apply_migrations(db) == 3
-    assert apply_migrations(db) == 3
-    assert current_version(db.conn) == 3
+    assert apply_migrations(db) == 4
+    assert apply_migrations(db) == 4
+    assert current_version(db.conn) == 4
 
 
 def test_wal_mode_enabled(db: Database) -> None:

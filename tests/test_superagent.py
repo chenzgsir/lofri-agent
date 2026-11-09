@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from lofri.errors import IllegalTransition, NotFoundError
+from lofri.service.thread_service import ThreadService
+from lofri.store.db import Database
+from lofri.superagent import (
+    AssignmentState,
+    SuperagentService,
+    TicketStage,
+    TicketState,
+)
+from lofri.superagent.state import (
+    ReportKind,
+    assignment_transition,
+    report_effect,
+    ticket_transition,
+)
+
+
+@pytest.fixture()
+def sa(db: Database, service: ThreadService) -> SuperagentService:
+    return SuperagentService(db, service)
+
+
+def _seed(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> tuple[str, str, str]:
+    service.ensure_project("demo", tmp_path / "workspace")
+    sa.create_policy(mode="observe", rules=[])
+    source_id = sa.create_source("github", "owner/repo")
+    thread_id = sa.create_thread(source_id, "owner/repo#1", "Issue #1")
+    trigger_id = sa.ingest_trigger(
+        thread_id,
+        external_id="evt-1",
+        kind="issue",
+        actor="alice",
+        payload={"title": "Fix the bug"},
+    )["trigger_id"]
+    return source_id, thread_id, trigger_id
+
+
+def test_migration_creates_superagent_tables(db: Database) -> None:
+    names = db.table_names()
+    for name in (
+        "sa_sources",
+        "sa_triggers",
+        "sa_threads",
+        "sa_evals",
+        "sa_decisions",
+        "sa_mandates",
+        "sa_tickets",
+        "sa_subscriptions",
+        "sa_assignments",
+        "sa_reports",
+    ):
+        assert name in names
+
+
+def test_trigger_to_ticket_to_assignment_and_ready(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _source, thread_id, trigger_id = _seed(sa, service, tmp_path)
+    result = sa.evaluate(trigger_id, decision="accept", strength="explicit")
+    ticket_id = result["ticket_id"]
+    assert ticket_id is not None
+
+    ticket = sa.get_ticket(ticket_id)
+    assert ticket["state"] == TicketState.OPEN.value
+    assert ticket["stage"] == TicketStage.WORKING_QUEUED.value
+
+    assignment = sa.assign_ticket(ticket_id, project_name="demo")
+    assert assignment["state"] == AssignmentState.RUNNING.value
+    executor = service.get_thread(assignment["executor_thread_id"])
+    assert executor is not None
+    assert executor["project_name"] == "demo"
+
+    progress = sa.report(assignment["assignment_id"], kind="progress", summary="working")
+    assert progress["ticket_state"] == TicketState.OPEN.value
+    assert progress["stage"] == TicketStage.WORKING.value
+
+    ready = sa.report(
+        assignment["assignment_id"], kind="ready", summary="done"
+    )
+    assert ready["ticket_state"] == TicketState.ENDED.value
+    assert ready["outcome"] == "completed"
+
+    detail = sa.ticket_detail(ticket_id)
+    assert detail["ticket"]["state"] == TicketState.ENDED.value
+    assert detail["assignments"][0]["state"] == AssignmentState.ENDED.value
+    assert detail["subscriptions"][0]["thread_id"] == thread_id
+    assert len(detail["reports"]) == 2
+
+
+def test_trigger_ingest_is_idempotent(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _source, thread_id, trigger_id = _seed(sa, service, tmp_path)
+    again = sa.ingest_trigger(
+        thread_id, external_id="evt-1", kind="issue", actor="alice"
+    )
+    assert again["trigger_id"] == trigger_id
+    assert again["created"] is False
+    assert len(sa.list_triggers(thread_id)) == 1
+
+
+def test_accepting_same_trigger_twice_returns_one_ticket(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _source, _thread_id, trigger_id = _seed(sa, service, tmp_path)
+    first = sa.evaluate(trigger_id, decision="accept", strength="explicit")
+    second = sa.evaluate(trigger_id, decision="accept", strength="explicit")
+    assert first["ticket_id"] == second["ticket_id"]
+    assert len(sa.list_tickets()) == 1
+
+
+def test_assignment_creation_failure_does_not_leave_pending_assignment(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _source, _thread_id, trigger_id = _seed(sa, service, tmp_path)
+    ticket_id = sa.evaluate(trigger_id)["ticket_id"]
+    with pytest.raises(NotFoundError):
+        sa.assign_ticket(ticket_id, project_name="missing-project")
+    detail = sa.ticket_detail(ticket_id)
+    assert detail["assignments"][0]["state"] == AssignmentState.ENDED.value
+    retry = sa.assign_ticket(ticket_id, project_name="demo")
+    assert retry["state"] == AssignmentState.RUNNING.value
+
+
+def test_stop_decision_does_not_create_ticket(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _source, _thread_id, trigger_id = _seed(sa, service, tmp_path)
+    result = sa.evaluate(trigger_id, decision="stop", strength="explicit")
+    assert result["ticket_id"] is None
+    assert sa.list_tickets() == []
+
+
+def test_blocked_report_keeps_ticket_open(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _source, _thread_id, trigger_id = _seed(sa, service, tmp_path)
+    ticket_id = sa.evaluate(trigger_id)["ticket_id"]
+    assignment = sa.assign_ticket(ticket_id, project_name="demo")
+    blocked = sa.report(
+        assignment["assignment_id"], kind="blocked", summary="need access"
+    )
+    assert blocked["ticket_state"] == TicketState.OPEN.value
+    assert blocked["stage"] == TicketStage.PERSON_BLOCKED.value
+    detail = sa.ticket_detail(ticket_id)
+    assert detail["assignments"][0]["state"] == AssignmentState.ENDED.value
+
+
+def test_ended_ticket_can_resume_and_assign_again(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _source, thread_id, trigger_id = _seed(sa, service, tmp_path)
+    ticket_id = sa.evaluate(trigger_id)["ticket_id"]
+    first = sa.assign_ticket(ticket_id, project_name="demo")
+    sa.report(first["assignment_id"], kind="ready", summary="done")
+    assert sa.get_ticket(ticket_id)["state"] == TicketState.ENDED.value
+
+    sa.ingest_trigger(
+        thread_id,
+        external_id="evt-2",
+        kind="comment",
+        actor="bob",
+        payload={"title": "Follow-up"},
+    )
+    resumed = sa.resume_ticket(ticket_id)
+    assert resumed["state"] == TicketState.OPEN.value
+    assert resumed["stage"] == TicketStage.WORKING_QUEUED.value
+
+    second = sa.assign_ticket(ticket_id, project_name="demo")
+    assert second["executor_thread_id"] != first["executor_thread_id"]
+    assert len(sa.ticket_detail(ticket_id)["assignments"]) == 2
+
+
+def test_illegal_state_transitions_are_rejected() -> None:
+    with pytest.raises(IllegalTransition):
+        ticket_transition(TicketState.ENDED, "complete")
+    with pytest.raises(IllegalTransition):
+        assignment_transition(AssignmentState.ENDED, "end")
+    stage, outcome, ends = report_effect(ReportKind.READY)
+    assert stage is TicketStage.ENDED
+    assert outcome == "completed"
+    assert ends is True

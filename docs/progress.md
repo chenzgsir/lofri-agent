@@ -2,6 +2,34 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-09 · P6 Source/Policy 配置与验收
+
+**目标**：完成最终产品体验闭环与验收材料。
+
+**已完成**
+
+- `POST /superagent/sources`：创建 GitHub Source + allowlist/bots/admission。
+- `PUT /superagent/policy`：发布新 Policy，复制 Source 策略。
+- Panel：Source 新建弹窗；Settings Policy 编辑（off/observe/auto + rules）。
+- 本机 HMAC 签名 webhook 端到端验收：Source → Trigger → Eval → Ticket → Assignment。
+- 最终验收指南：[docs/superagent-acceptance.md](./superagent-acceptance.md)。
+- 详见 [docs/superagent-p6.md](./superagent-p6.md)。
+
+**验证**
+
+- 本机签名 webhook 返回 202，并创建 Ticket/Assignment/Executor Thread。
+- Panel 实际渲染并截图：`docs/screenshots/superagent-acceptance.png`。
+- 全量 **147 passed**；ruff/mypy 全绿；`pnpm build` 成功。
+
+**边界**
+
+- 真实公网 GitHub webhook 需要公网 URL；本地用签名请求验收。
+- PR/CI 完整生命周期未建模；ready 直接完成。
+- Recover 不自动重跑；Assessment 为关键词规则。
+- Source/Policy 编辑器为基础版。
+
+---
+
 ## 2026-11-09 · P5 Superagent Panel
 
 **目标**：提供异常驱动的 Superagent Panel，替换“任务列表”为主入口。

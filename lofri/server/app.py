@@ -54,9 +54,11 @@ from lofri.server.schemas import (
     RunStatusOut,
     StepOut,
     SuperagentAnswerRequest,
+    SuperagentPolicyRequest,
     SuperagentReportRequest,
     SuperagentRestartRequest,
     SuperagentRetryRequest,
+    SuperagentSourceRequest,
     TestLlmResponse,
     ThreadSummary,
     UseLlmRequest,
@@ -479,7 +481,37 @@ def create_app(
 
     @api.get("/superagent/sources")
     def superagent_sources() -> list[dict[str, Any]]:
-        return _superagent().list_sources()
+        sa = _superagent()
+        return [
+            {**source, **sa.source_policy_detail(str(source["id"]))}
+            for source in sa.list_sources()
+        ]
+
+    @api.post("/superagent/sources", status_code=201)
+    def superagent_create_source(payload: SuperagentSourceRequest) -> dict[str, Any]:
+        sa = _superagent()
+        try:
+            source_id = sa.create_source(payload.kind, payload.name, payload.config)
+            policy = sa.latest_policy()
+            sa.set_source_policy(
+                source_id,
+                int(policy["version"]),
+                allowed=payload.allowed,
+                bots=payload.bots,
+                admission=payload.admission,
+            )
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        source = sa.get_source(source_id)
+        return {**source, **sa.source_policy_detail(source_id)}
+
+    @api.put("/superagent/policy")
+    def superagent_publish_policy(payload: SuperagentPolicyRequest) -> dict[str, Any]:
+        try:
+            _superagent().publish_policy(payload.mode, payload.rules)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _superagent().latest_policy()
 
     @api.get("/superagent/threads")
     def superagent_threads(

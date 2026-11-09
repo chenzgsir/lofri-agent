@@ -248,6 +248,20 @@ class SuperagentAnswerRequest(BaseModel):
     actor: str = "person"
 
 
+class SuperagentSourceRequest(BaseModel):
+    kind: str = Field(default="github", pattern="^(github|feishu|manual)$")
+    name: str = Field(min_length=1, max_length=120)
+    config: dict[str, Any] = Field(default_factory=dict)
+    allowed: list[str] = Field(default_factory=list)
+    bots: list[str] = Field(default_factory=list)
+    admission: dict[str, Any] = Field(default_factory=dict)
+
+
+class SuperagentPolicyRequest(BaseModel):
+    mode: str = Field(pattern="^(off|observe|auto)$")
+    rules: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class HealthOut(BaseModel):
     status: str
     version: str

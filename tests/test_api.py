@@ -372,6 +372,36 @@ def test_superagent_issue_webhook(
     assert result["channel"]["dry_run"] is True
 
 
+def test_superagent_source_and_policy_api(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    client, _settings, _service = api
+    _create_project(client, tmp_path)
+    created = client.post(
+        "/api/v1/superagent/sources",
+        json={
+            "kind": "github",
+            "name": "owner/config",
+            "config": {"repo": "owner/config", "project": "demo"},
+            "allowed": ["alice"],
+            "bots": [],
+            "admission": {"unlisted": "inferred"},
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["allowed"] == ["alice"]
+
+    published = client.put(
+        "/api/v1/superagent/policy",
+        json={"mode": "auto", "rules": [{"id": "fix", "keywords": ["fix"]}]},
+    )
+    assert published.status_code == 200, published.text
+    assert published.json()["mode"] == "auto"
+    listed = client.get("/api/v1/superagent/sources")
+    assert listed.status_code == 200
+    assert listed.json()[0]["allowed"] == ["alice"]
+
+
 def test_superagent_ticket_api(
     api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
 ) -> None:

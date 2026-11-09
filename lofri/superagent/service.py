@@ -83,6 +83,52 @@ class SuperagentService:
                 return source
         return None
 
+    def source_policy_detail(self, source_id: str) -> dict[str, Any]:
+        policy = self.latest_policy()
+        row = repo.get_source_policy(self.db.conn, source_id, int(policy["version"]))
+        if row is None:
+            return {"allowed": [], "bots": [], "admission": {}}
+        allowed = _loads(row["allowed_json"])
+        bots = _loads(row["bots_json"])
+        admission = _loads(row["admission_json"])
+        return {
+            "allowed": allowed if isinstance(allowed, list) else [],
+            "bots": bots if isinstance(bots, list) else [],
+            "admission": admission if isinstance(admission, dict) else {},
+        }
+
+    def publish_policy(
+        self, mode: str, rules: list[dict[str, Any]] | None = None
+    ) -> int:
+        if mode not in {"off", "observe", "auto"}:
+            raise ValueError(f"unsupported policy mode: {mode}")
+        old = repo.latest_policy(self.db.conn)
+        with self.db.transaction() as conn:
+            version = repo.create_policy(conn, mode=mode, rules=rules)
+            if old is not None:
+                for source in repo.list_sources(conn):
+                    row = repo.get_source_policy(
+                        conn, str(source["id"]), int(old["version"])
+                    )
+                    if row is None:
+                        continue
+                    repo.set_source_policy(
+                        conn,
+                        source_id=str(source["id"]),
+                        policy_version=version,
+                        allowed=_loads(row["allowed_json"]),
+                        bots=_loads(row["bots_json"]),
+                        admission=_loads(row["admission_json"]),
+                    )
+            repo.add_event(
+                conn,
+                ticket_id=None,
+                thread_id=None,
+                type="policy.published",
+                payload={"version": version, "mode": mode},
+            )
+            return version
+
     def source_allowed(self, source_id: str) -> list[str]:
         policy = self.latest_policy()
         row = repo.get_source_policy(self.db.conn, source_id, int(policy["version"]))

@@ -5,11 +5,15 @@ import {
   NCard,
   NDataTable,
   NEmpty,
+  NForm,
+  NFormItem,
   NGrid,
   NGridItem,
   NInput,
   NList,
   NListItem,
+  NModal,
+  NSelect,
   NSpace,
   NStatistic,
   NTabPane,
@@ -41,6 +45,19 @@ const policy = ref<SuperagentPolicy | null>(null);
 const selectedTicket = ref<SuperagentTicketDetail | null>(null);
 const selectedThread = ref<SuperagentThreadDetail | null>(null);
 const answerText = ref("");
+const showSource = ref(false);
+const sourceSaving = ref(false);
+const sourceForm = ref({
+  name: "",
+  repo: "",
+  project: "demo",
+  worktreeRoot: "",
+  allowed: "alice",
+  unlistedInferred: true,
+});
+const policyMode = ref("observe");
+const policyRules = ref("[]");
+const policySaving = ref(false);
 
 const openTickets = computed(() => tickets.value.filter((item) => item.state === "open"));
 const personTickets = computed(() =>
@@ -155,6 +172,8 @@ async function load() {
     sources.value = sourceList;
     attentions.value = attentionList;
     policy.value = policyInfo;
+    policyMode.value = policyInfo.mode;
+    policyRules.value = JSON.stringify(policyInfo.rules || [], null, 2);
     threads.value = threadList;
     evals.value = evalList;
     if (!tickets.value.length) {
@@ -222,6 +241,65 @@ async function answer(attention: SuperagentAttention) {
   }
 }
 
+async function createSource() {
+  if (!sourceForm.value.name.trim() || !sourceForm.value.repo.trim()) {
+    message.warning("请填写 source 名称与 repo");
+    return;
+  }
+  sourceSaving.value = true;
+  try {
+    const config: Record<string, unknown> = {
+      repo: sourceForm.value.repo.trim(),
+      project: sourceForm.value.project.trim(),
+      channel_dry_run: true,
+    };
+    if (sourceForm.value.worktreeRoot.trim()) {
+      config.worktree_root = sourceForm.value.worktreeRoot.trim();
+    }
+    await api.createSuperagentSource({
+      kind: "github",
+      name: sourceForm.value.name.trim(),
+      config,
+      allowed: sourceForm.value.allowed
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+      bots: [],
+      admission: sourceForm.value.unlistedInferred
+        ? { unlisted: "inferred" }
+        : {},
+    });
+    showSource.value = false;
+    message.success("Source 已创建");
+    await load();
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    sourceSaving.value = false;
+  }
+}
+
+async function savePolicy() {
+  let rules: Array<Record<string, unknown>>;
+  try {
+    rules = JSON.parse(policyRules.value);
+    if (!Array.isArray(rules)) throw new Error("rules must be a JSON array");
+  } catch (err) {
+    message.error(`rules JSON 无效: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  policySaving.value = true;
+  try {
+    policy.value = await api.updateSuperagentPolicy(policyMode.value, rules);
+    message.success(`Policy v${policy.value.version} 已发布`);
+    await load();
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    policySaving.value = false;
+  }
+}
+
 function stageType(stage: string) {
   if (stage.startsWith("person/")) return "warning" as const;
   if (stage === "working" || stage === "working/queued") return "info" as const;
@@ -271,6 +349,9 @@ function pretty(value: unknown) {
       </NTabPane>
 
       <NTabPane name="source" tab="Source">
+        <div style="display: flex; justify-content: flex-end; margin-bottom: 12px">
+          <NButton type="primary" @click="showSource = true">新建 Source</NButton>
+        </div>
         <NEmpty v-if="!sources.length" description="还没有 Source" />
         <NList v-else bordered>
           <NListItem v-for="source in sources" :key="source.id">
@@ -278,6 +359,9 @@ function pretty(value: unknown) {
               <div>
                 <b>{{ source.name }}</b>
                 <div class="mono" style="opacity: .6">{{ source.kind }} · {{ source.id }}</div>
+                <div style="font-size: 12px; opacity: .7; margin-top: 4px">
+                  allowlist: {{ (source.allowed || []).join(", ") || "—" }}
+                </div>
               </div>
               <pre class="payload" style="max-width: 50%; margin: 0">{{ pretty(source.config) }}</pre>
             </div>
@@ -354,13 +438,31 @@ function pretty(value: unknown) {
 
       <NTabPane name="settings" tab="Settings">
         <NCard size="small" title="Policy">
-          <pre class="payload">{{ pretty(policy) }}</pre>
+          <NSpace align="center" style="margin-bottom: 12px">
+            <NSelect
+              v-model:value="policyMode"
+              :options="[
+                { label: 'off', value: 'off' },
+                { label: 'observe', value: 'observe' },
+                { label: 'auto', value: 'auto' },
+              ]"
+              style="width: 160px"
+            />
+            <NButton type="primary" :loading="policySaving" @click="savePolicy">
+              发布新 Policy
+            </NButton>
+            <span style="opacity: .6">当前 v{{ policy?.version }}</span>
+          </NSpace>
+          <div class="stat-label">rules（JSON 数组，每项含 id/keywords）</div>
+          <NInput v-model:value="policyRules" type="textarea" :rows="10" class="mono" />
+          <pre class="payload" style="margin-top: 12px; max-height: 180px; overflow: auto">{{ pretty(policy) }}</pre>
         </NCard>
         <NCard size="small" title="Sources" style="margin-top: 16px">
           <NDataTable
             :columns="[
               { title: 'Name', key: 'name' },
               { title: 'Kind', key: 'kind', width: 110 },
+              { title: 'Allowlist', key: 'allowed' },
               { title: 'ID', key: 'id' },
             ]"
             :data="sources"
@@ -370,5 +472,40 @@ function pretty(value: unknown) {
         </NCard>
       </NTabPane>
     </NTabs>
+
+    <NModal v-model:show="showSource" preset="card" title="新建 GitHub Source" style="width: 620px">
+      <NForm label-placement="top">
+        <NFormItem label="Source 名称">
+          <NInput v-model:value="sourceForm.name" placeholder="owner/repo" />
+        </NFormItem>
+        <NFormItem label="GitHub repo">
+          <NInput v-model:value="sourceForm.repo" placeholder="owner/repo" />
+        </NFormItem>
+        <NFormItem label="Executor project">
+          <NInput v-model:value="sourceForm.project" placeholder="demo" />
+        </NFormItem>
+        <NFormItem label="Worktree root（可选）">
+          <NInput v-model:value="sourceForm.worktreeRoot" placeholder="E:\\work\\trees" />
+        </NFormItem>
+        <NFormItem label="Allowlist（逗号分隔）">
+          <NInput v-model:value="sourceForm.allowed" placeholder="alice, bob" />
+        </NFormItem>
+        <NFormItem label="未列出的用户按 inferred 候选处理">
+          <NSelect
+            v-model:value="sourceForm.unlistedInferred"
+            :options="[
+              { label: '是（auto 模式才接单）', value: true },
+              { label: '否（直接忽略）', value: false },
+            ]"
+          />
+        </NFormItem>
+      </NForm>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="showSource = false">取消</NButton>
+          <NButton type="primary" :loading="sourceSaving" @click="createSource">创建</NButton>
+        </NSpace>
+      </template>
+    </NModal>
   </div>
 </template>

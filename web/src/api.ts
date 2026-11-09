@@ -249,6 +249,9 @@ export interface SuperagentSource {
   enabled?: number;
   read_position?: string | null;
   created_at: string;
+  allowed?: string[];
+  bots?: string[];
+  admission?: Record<string, unknown>;
 }
 
 export interface SuperagentTicket {
@@ -365,6 +368,23 @@ export const api = {
       body: JSON.stringify({ project, title, goal }),
     }),
   superagentSources: () => request<SuperagentSource[]>("/superagent/sources"),
+  createSuperagentSource: (payload: {
+    kind: string;
+    name: string;
+    config: Record<string, unknown>;
+    allowed: string[];
+    bots: string[];
+    admission: Record<string, unknown>;
+  }) =>
+    request<SuperagentSource>("/superagent/sources", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateSuperagentPolicy: (mode: string, rules: Array<Record<string, unknown>>) =>
+    request<SuperagentPolicy>("/superagent/policy", {
+      method: "PUT",
+      body: JSON.stringify({ mode, rules }),
+    }),
   superagentTickets: (state?: string) =>
     request<SuperagentTicket[]>(
       `/superagent/tickets${state ? `?state=${encodeURIComponent(state)}` : ""}`,

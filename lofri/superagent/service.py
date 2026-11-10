@@ -772,6 +772,18 @@ class SuperagentService:
                     "attention_id": attention_id,
                 },
             )
+            repo_router.enqueue_effect(
+                conn,
+                kind="relay",
+                key=f"report:{report_id}",
+                payload={
+                    "report_id": report_id,
+                    "ticket_id": str(ticket["id"]),
+                    "kind": report.value,
+                    "summary": summary,
+                    "stage": stage.value,
+                },
+            )
             return {
                 "report_id": report_id,
                 "kind": report.value,

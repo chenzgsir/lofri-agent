@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onMounted, ref } from "vue";
+import { computed, h, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   NButton,
   NCard,
@@ -65,6 +65,7 @@ const routerInfo = ref<SuperagentRouterInfo | null>(null);
 const candidates = ref<SuperagentCandidate[]>([]);
 const routeDecisions = ref<SuperagentRouteDecision[]>([]);
 const routerBusy = ref(false);
+let routerTimer: number | undefined;
 
 const openTickets = computed(() => tickets.value.filter((item) => item.state === "open"));
 const personTickets = computed(() =>
@@ -161,7 +162,29 @@ const attentionColumns = [
   },
 ];
 
-onMounted(load);
+onMounted(() => {
+  load();
+  routerTimer = window.setInterval(loadRouter, 5000);
+});
+
+onBeforeUnmount(() => {
+  if (routerTimer) window.clearInterval(routerTimer);
+});
+
+async function loadRouter() {
+  try {
+    const [router, candidateList, decisionList] = await Promise.all([
+      api.superagentRouter(),
+      api.superagentCandidates(),
+      api.superagentRouteDecisions(),
+    ]);
+    routerInfo.value = router;
+    candidates.value = candidateList;
+    routeDecisions.value = decisionList;
+  } catch {
+    /* transient API error; next tick retries */
+  }
+}
 
 async function load() {
   loading.value = true;

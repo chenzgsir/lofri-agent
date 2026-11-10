@@ -171,6 +171,25 @@ def test_effect_runner_delivers_input(
     assert router.list_inputs(ticket_id)[-1]["delivered_at"]
 
 
+def test_effect_runner_relays_report_to_main_session(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    _thread_id, trigger_id = _trigger(router, service, tmp_path)
+    ticket_id = router.service.evaluate(trigger_id)["ticket_id"]
+    assignment = router.service.assign_ticket(ticket_id, project_name="demo")
+    router.service.report(
+        assignment["assignment_id"], kind="ready", summary="finished docs"
+    )
+    runner = EffectRunner(
+        router.db,
+        router,
+        launch=lambda _thread_id: None,
+    )
+    runner.run_due()
+    messages = router.main_session()["messages"]
+    assert any("Worker report ready" in str(item.get("content")) for item in messages)
+
+
 def test_effect_queue_and_inputs(
     router: RouterEngine, service: ThreadService, tmp_path: Path
 ) -> None:

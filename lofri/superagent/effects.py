@@ -70,6 +70,18 @@ class EffectRunner:
                     if not candidate_id:
                         raise RuntimeError("assessment candidate missing")
                     self.router.auto_route(candidate_id)
+                elif kind == "relay":
+                    session = self.router.ensure_main_session()
+                    report_kind = str(payload.get("kind") or "report")
+                    summary = str(payload.get("summary") or "")
+                    with self.db.transaction() as conn:
+                        repo.append_main_message(
+                            conn,
+                            session_id=str(session["id"]),
+                            role="system",
+                            content=f"Worker report {report_kind}: {summary}",
+                            payload={"kind": "worker_report", **payload},
+                        )
                 else:
                     raise RuntimeError(f"unknown effect kind: {kind}")
             except Exception as exc:

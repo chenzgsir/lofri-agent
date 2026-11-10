@@ -24,8 +24,11 @@ import {
 import {
   api,
   type SuperagentAttention,
+  type SuperagentCandidate,
   type SuperagentEval,
   type SuperagentPolicy,
+  type SuperagentRouteDecision,
+  type SuperagentRouterInfo,
   type SuperagentSource,
   type SuperagentThread,
   type SuperagentThreadDetail,
@@ -58,6 +61,10 @@ const sourceForm = ref({
 const policyMode = ref("observe");
 const policyRules = ref("[]");
 const policySaving = ref(false);
+const routerInfo = ref<SuperagentRouterInfo | null>(null);
+const candidates = ref<SuperagentCandidate[]>([]);
+const routeDecisions = ref<SuperagentRouteDecision[]>([]);
+const routerBusy = ref(false);
 
 const openTickets = computed(() => tickets.value.filter((item) => item.state === "open"));
 const personTickets = computed(() =>
@@ -176,6 +183,14 @@ async function load() {
     policyRules.value = JSON.stringify(policyInfo.rules || [], null, 2);
     threads.value = threadList;
     evals.value = evalList;
+    const [router, candidateList, decisionList] = await Promise.all([
+      api.superagentRouter(),
+      api.superagentCandidates(),
+      api.superagentRouteDecisions(),
+    ]);
+    routerInfo.value = router;
+    candidates.value = candidateList;
+    routeDecisions.value = decisionList;
     if (!tickets.value.length) {
       selectedTicket.value = null;
     }
@@ -310,6 +325,32 @@ async function savePolicy() {
   }
 }
 
+async function runRouter() {
+  routerBusy.value = true;
+  try {
+    const result = await api.superagentRunRouter();
+    message.success(`Main Session 处理 ${result.results.length} 个候选`);
+    await load();
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    routerBusy.value = false;
+  }
+}
+
+async function runPasses() {
+  routerBusy.value = true;
+  try {
+    const result = await api.superagentRunPasses();
+    message.success(`Passes 执行 ${result.results.length} 个 effect`);
+    await load();
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    routerBusy.value = false;
+  }
+}
+
 function stageType(stage: string) {
   if (stage.startsWith("person/")) return "warning" as const;
   if (stage === "working" || stage === "working/queued") return "info" as const;
@@ -408,6 +449,61 @@ function pretty(value: unknown) {
             <NEmpty v-else description="从左侧选择 Thread" />
           </NCard>
         </div>
+      </NTabPane>
+
+      <NTabPane name="router" tab="Router">
+        <NSpace style="margin-bottom: 12px">
+          <NButton type="primary" :loading="routerBusy" @click="runRouter">
+            运行 Main Session
+          </NButton>
+          <NButton :loading="routerBusy" @click="runPasses">运行 Passes</NButton>
+          <NButton @click="load">刷新</NButton>
+        </NSpace>
+        <NCard v-if="routerInfo" size="small" title="Main Session">
+          <div style="display: flex; gap: 16px; font-size: 13px; margin-bottom: 10px">
+            <span class="mono">{{ routerInfo.session.id }}</span>
+            <NTag size="small">{{ routerInfo.session.status }}</NTag>
+            <span>messages: {{ routerInfo.messages.length }}</span>
+          </div>
+          <NList bordered size="small" style="max-height: 300px; overflow: auto">
+            <NListItem v-for="item in routerInfo.messages.slice().reverse()" :key="item.id">
+              <NTag size="small" :type="item.role === 'assistant' ? 'info' : 'default'">
+                {{ item.role }}
+              </NTag>
+              <div class="mono" style="white-space: pre-wrap; margin-top: 6px">
+                {{ item.content || pretty(item.payload) }}
+              </div>
+            </NListItem>
+          </NList>
+        </NCard>
+        <NCard size="small" title="Candidates" style="margin-top: 16px">
+          <NDataTable
+            :columns="[
+              { title: 'Candidate', key: 'id' },
+              { title: 'State', key: 'state', width: 100 },
+              { title: 'Strength', key: 'strength', width: 100 },
+              { title: 'Trigger', key: 'trigger_id' },
+              { title: 'Created', key: 'created_at', width: 180 },
+            ]"
+            :data="candidates"
+            size="small"
+            :pagination="{ pageSize: 10 }"
+          />
+        </NCard>
+        <NCard size="small" title="Route Decisions" style="margin-top: 16px">
+          <NDataTable
+            :columns="[
+              { title: 'Kind', key: 'kind', width: 100 },
+              { title: 'Candidate', key: 'candidate_id' },
+              { title: 'Ticket', key: 'ticket_id' },
+              { title: 'Reason', key: 'reason' },
+              { title: 'Time', key: 'created_at', width: 180 },
+            ]"
+            :data="routeDecisions"
+            size="small"
+            :pagination="{ pageSize: 10 }"
+          />
+        </NCard>
       </NTabPane>
 
       <NTabPane name="eval" tab="Eval">

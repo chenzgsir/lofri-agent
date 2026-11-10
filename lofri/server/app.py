@@ -71,6 +71,7 @@ from lofri.store.migrate import current_version
 from lofri.superagent.effects import EffectRunner
 from lofri.superagent.github_source import handle_github_event
 from lofri.superagent.main_session import MainSession
+from lofri.superagent.passes import PassRunner
 from lofri.superagent.router import RouterEngine
 from lofri.superagent.service import SuperagentService
 
@@ -191,6 +192,7 @@ def create_app(
     service: ThreadService | None = None,
     llm_factory: Any = None,
     web_dist: Path | None = None,
+    enable_passes: bool = False,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     resolved_settings.ensure_dirs()
@@ -561,6 +563,12 @@ def create_app(
     @api.post("/superagent/passes")
     def superagent_passes() -> dict[str, Any]:
         return {"results": _effect_runner().run_due()}
+
+    pass_runner = PassRunner(lambda: _effect_runner().run_due(), interval_s=1.0)
+    app.state.pass_runner = pass_runner
+    if enable_passes:
+        app.add_event_handler("startup", pass_runner.start)  # type: ignore[attr-defined]
+        app.add_event_handler("shutdown", pass_runner.stop)  # type: ignore[attr-defined]
 
     @api.get("/superagent/router")
     def superagent_router() -> dict[str, Any]:

@@ -702,7 +702,7 @@ def web(
 
     settings = get_settings()
     settings.ensure_dirs()
-    application = create_app(settings=settings)
+    application = create_app(settings=settings, enable_passes=True)
     url = f"http://{host}:{port}"
     typer.echo(f"Lofri web: {url}")
     typer.echo(f"API docs:  {url}/api/docs")

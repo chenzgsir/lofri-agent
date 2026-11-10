@@ -2,6 +2,26 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-10 · P7.5 后台 Passes 与 Router Panel
+
+**已完成**
+
+- `PassRunner`：后台按 interval 执行 effect；`lofri web` 开启，测试默认关闭。
+- Assignment launch / Input delivery 自动执行，不再依赖手动 `/passes`。
+- Panel 新增 Router tab：Main Session 消息、Candidates、Route Decisions、Run Router/Passes。
+- 全量 **163 passed**；ruff/mypy 全绿；`pnpm build` 成功。
+- 详见 [docs/superagent-p7-5.md](./superagent-p7-5.md)。
+
+**未完成**
+
+- delivery 非实时 steer；无 relay；无 worker slot；Main Session 工具集不完整。
+
+**下一步 P7.6**
+
+- Worker input steer、relay、并发控制、完整 Main Session 工具集
+
+---
+
 ## 2026-11-10 · P7.4 Effect / Passes 执行循环
 
 **已完成**

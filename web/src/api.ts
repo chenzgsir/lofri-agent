@@ -350,6 +350,43 @@ export interface SuperagentPolicy {
   created_at: string;
 }
 
+export interface SuperagentRouterMessage {
+  id: string;
+  session_id: string;
+  role: string;
+  content?: string | null;
+  payload?: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SuperagentRouterInfo {
+  session: { id: string; status: string; created_at: string; last_active_at: string };
+  messages: SuperagentRouterMessage[];
+}
+
+export interface SuperagentCandidate {
+  id: string;
+  session_id: string;
+  trigger_id: string;
+  thread_id: string;
+  strength?: string | null;
+  state: string;
+  created_at: string;
+  delivered_at?: string | null;
+  decided_at?: string | null;
+}
+
+export interface SuperagentRouteDecision {
+  id: string;
+  candidate_id: string;
+  trigger_id: string;
+  kind: string;
+  ticket_id?: string | null;
+  reason: string;
+  note?: string | null;
+  created_at: string;
+}
+
 export const api = {
   health: () => request<Health>("/health"),
   projects: () => request<Project[]>("/projects"),
@@ -398,6 +435,21 @@ export const api = {
   superagentAttentions: (status = "open") =>
     request<SuperagentAttention[]>(`/superagent/attentions?status=${encodeURIComponent(status)}`),
   superagentPolicy: () => request<SuperagentPolicy>("/superagent/policy"),
+  superagentRouter: () => request<SuperagentRouterInfo>("/superagent/router"),
+  superagentCandidates: (state?: string) =>
+    request<SuperagentCandidate[]>(
+      `/superagent/candidates${state ? `?state=${encodeURIComponent(state)}` : ""}`,
+    ),
+  superagentRouteDecisions: () =>
+    request<SuperagentRouteDecision[]>("/superagent/route-decisions"),
+  superagentRunRouter: () =>
+    request<{ results: Array<Record<string, unknown>> }>("/superagent/router/run", {
+      method: "POST",
+    }),
+  superagentRunPasses: () =>
+    request<{ results: Array<Record<string, unknown>> }>("/superagent/passes", {
+      method: "POST",
+    }),
   superagentRetry: (id: string, project?: string) =>
     request<SuperagentAssignment>(`/superagent/tickets/${id}/retry`, {
       method: "POST",

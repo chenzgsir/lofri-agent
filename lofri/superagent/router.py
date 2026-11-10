@@ -188,6 +188,12 @@ class RouterEngine:
                     trigger_id=trigger_id,
                     payload={"note": note or ""},
                 )
+                repo.enqueue_effect(
+                    conn,
+                    kind="delivery",
+                    key=f"trigger:{trigger_id}",
+                    payload={"ticket_id": ticket_id, "trigger_id": trigger_id},
+                )
                 ticket_id = ticket["id"]
             else:  # stop
                 if not ticket_id:

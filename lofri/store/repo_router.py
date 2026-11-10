@@ -330,3 +330,12 @@ def list_inputs(conn: sqlite3.Connection, ticket_id: str) -> list[sqlite3.Row]:
             (ticket_id,),
         ).fetchall()
     )
+
+
+def mark_input_delivered(
+    conn: sqlite3.Connection, input_id: str, *, now: str | None = None
+) -> None:
+    conn.execute(
+        "UPDATE sa_inputs SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL",
+        (now or utcnow_iso(), input_id),
+    )

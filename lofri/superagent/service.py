@@ -14,6 +14,7 @@ from typing import Any
 
 from lofri.errors import ConflictError, NotFoundError
 from lofri.service.thread_service import ThreadService
+from lofri.store import repo_router
 from lofri.store import repo_superagent as repo
 from lofri.store.db import Database
 from lofri.superagent.assessor import Assessor, KeywordAssessor
@@ -679,6 +680,16 @@ class SuperagentService:
                 actor=actor,
                 payload={
                     "assignment_id": assignment_id,
+                    "executor_thread_id": executor_thread_id,
+                },
+            )
+            repo_router.enqueue_effect(
+                conn,
+                kind="launch",
+                key=f"assignment:{assignment_id}",
+                payload={
+                    "assignment_id": assignment_id,
+                    "ticket_id": ticket_id,
                     "executor_thread_id": executor_thread_id,
                 },
             )

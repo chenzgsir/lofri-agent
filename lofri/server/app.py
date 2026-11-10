@@ -68,6 +68,7 @@ from lofri.server.schemas import (
 from lofri.service.state_machine import TERMINAL, ThreadStatus
 from lofri.service.thread_service import ThreadService, service_for
 from lofri.store.migrate import current_version
+from lofri.superagent.effects import EffectRunner
 from lofri.superagent.github_source import handle_github_event
 from lofri.superagent.main_session import MainSession
 from lofri.superagent.router import RouterEngine
@@ -508,6 +509,58 @@ def create_app(
     @api.post("/superagent/router/run")
     def superagent_router_run() -> dict[str, Any]:
         return {"results": _main_session().run_once()}
+
+    def _deliver_input(ticket_id: str, input_id: str) -> None:
+        input_row = next(
+            (
+                item
+                for item in _router().list_inputs(ticket_id)
+                if item["id"] == input_id
+            ),
+            None,
+        )
+        if input_row is None:
+            raise RuntimeError(f"input not found: {input_id}")
+        detail = _superagent().ticket_detail(ticket_id)
+        assignment = next(
+            (
+                item
+                for item in reversed(detail["assignments"])
+                if item.get("executor_thread_id")
+            ),
+            None,
+        )
+        if assignment is None:
+            raise RuntimeError(f"no executor thread for ticket: {ticket_id}")
+        trigger_id = input_row.get("trigger_id")
+        content = "New ticket input"
+        if trigger_id:
+            trigger = _superagent().get_trigger(str(trigger_id))
+            payload = trigger.get("payload") or {}
+            content = str(payload.get("body") or payload.get("title") or content)
+        thread_service.append_message(
+            str(assignment["executor_thread_id"]),
+            role="user",
+            content=f"[Superagent input {input_id}]\n{content}",
+        )
+
+    def _effect_runner() -> EffectRunner:
+        def launch(thread_id: str) -> Any:
+            return run_manager.start(
+                thread_id,
+                RunRequest(mode="agent", max_steps=32),
+            )
+
+        return EffectRunner(
+            thread_service.db,
+            _router(),
+            launch=launch,
+            deliver=_deliver_input,
+        )
+
+    @api.post("/superagent/passes")
+    def superagent_passes() -> dict[str, Any]:
+        return {"results": _effect_runner().run_due()}
 
     @api.get("/superagent/router")
     def superagent_router() -> dict[str, Any]:

@@ -7,6 +7,7 @@ import pytest
 from lofri.service.thread_service import ThreadService
 from lofri.store.db import Database
 from lofri.superagent import SuperagentService
+from lofri.superagent.effects import EffectRunner
 from lofri.superagent.router import RouterEngine
 
 
@@ -122,6 +123,52 @@ def test_route_attach_adds_ticket_input(
     assert result["ticket_id"] == ticket_id
     inputs = router.list_inputs(ticket_id)
     assert inputs and inputs[-1]["trigger_id"] == second_trigger
+
+
+def test_effect_runner_launches_assignment(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    _thread_id, trigger_id = _trigger(router, service, tmp_path)
+    ticket_id = router.service.evaluate(trigger_id)["ticket_id"]
+    assignment = router.service.assign_ticket(ticket_id, project_name="demo")
+    launched: list[str] = []
+    runner = EffectRunner(
+        router.db,
+        router,
+        launch=lambda thread_id: launched.append(thread_id),
+    )
+    results = runner.run_due()
+    assert results and results[-1]["ok"] is True
+    assert launched == [assignment["executor_thread_id"]]
+    assert not any(
+        item["kind"] == "launch" for item in router.due_effects()
+    )
+
+
+def test_effect_runner_delivers_input(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    thread_id, first_trigger = _trigger(router, service, tmp_path)
+    ticket_id = router.service.evaluate(first_trigger)["ticket_id"]
+    router.service.assign_ticket(ticket_id, project_name="demo")
+    second_trigger = router.service.ingest_trigger(
+        thread_id,
+        external_id="router-delivery",
+        kind="issue_comment",
+        actor="bob",
+        payload={"title": "Input", "body": "deliver me"},
+    )["trigger_id"]
+    candidate = router.enqueue_candidate(second_trigger, strength="inferred")
+    router.route(candidate["candidate_id"], kind="attach", ticket_id=ticket_id)
+    delivered: list[tuple[str, str]] = []
+    runner = EffectRunner(
+        router.db,
+        router,
+        deliver=lambda tid, iid: delivered.append((tid, iid)),
+    )
+    runner.run_due()
+    assert delivered
+    assert router.list_inputs(ticket_id)[-1]["delivered_at"]
 
 
 def test_effect_queue_and_inputs(

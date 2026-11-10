@@ -2,6 +2,28 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-10 · P7.4 Effect / Passes 执行循环
+
+**已完成**
+
+- `EffectRunner`：launch / delivery / assessment，执行结果写 `sa_effects`。
+- Assignment 创建后自动入队 launch；attach 后入队 delivery。
+- `POST /superagent/passes`：启动 Executor、投递 Input。
+- 全量 **161 passed**；ruff/mypy 全绿。
+- 详见 [docs/superagent-p7-4.md](./superagent-p7-4.md)。
+
+**未完成**
+
+- 无后台 Passes 线程；delivery 非实时 worker steer；无 relay；无 Panel Router tab。
+
+**下一步 P7.5**
+
+- 后台 Passes + 并发控制
+- relay / 通知
+- Panel Router tab
+
+---
+
 ## 2026-11-10 · P7.3 LLM Main Session
 
 **已完成**

@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from lofri.llm.client import LLMResponse
+from lofri.service.thread_service import ThreadService
+from lofri.store.db import Database
+from lofri.superagent import SuperagentService
+from lofri.superagent.main_session import MainSession
+from lofri.superagent.router import RouterEngine
+
+
+class _FakeRouterLLM:
+    name = "fake"
+    model = "fake"
+
+    def __init__(self, candidate_id: str) -> None:
+        self.candidate_id = candidate_id
+
+    def chat(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
+        del messages, tools
+        return LLMResponse(
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_route",
+                        "type": "function",
+                        "function": {
+                            "name": "route",
+                            "arguments": json.dumps(
+                                {
+                                    "decisions": [
+                                        {
+                                            "candidate_id": self.candidate_id,
+                                            "kind": "accept",
+                                            "reason": "explicit request",
+                                        }
+                                    ]
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+        )
+
+
+@pytest.fixture()
+def router(db: Database, service: ThreadService) -> RouterEngine:
+    return RouterEngine(db, SuperagentService(db, service))
+
+
+def _candidate(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> str:
+    service.ensure_project("demo", tmp_path / "workspace")
+    source_id = router.service.create_source("github", "main/repo")
+    policy = router.service.create_policy("observe", [])
+    router.service.set_source_policy(source_id, policy, allowed=["alice"])
+    thread_id = router.service.create_thread(source_id, "main/repo#1", "Main session")
+    trigger_id = router.service.ingest_trigger(
+        thread_id,
+        external_id="main-1",
+        kind="issues",
+        actor="alice",
+        payload={"title": "Implement this", "body": "Please implement it"},
+    )["trigger_id"]
+    return router.enqueue_candidate(trigger_id, strength="explicit")["candidate_id"]
+
+
+def test_main_session_routes_explicit_candidate(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    candidate_id = _candidate(router, service, tmp_path)
+    llm = _FakeRouterLLM(candidate_id)
+    session = MainSession(router.db, router, llm=llm)
+    results = session.run_once()
+    assert results and results[0]["kind"] == "accept"
+    assert results[0]["ticket_id"]
+    assert router.list_candidates()[0]["state"] == "decided"
+    assert router.list_route_decisions()[0]["kind"] == "accept"
+    assert router.service.list_tickets()[0]["id"] == results[0]["ticket_id"]
+    messages = router.main_session()["messages"]
+    assert any(item["role"] == "assistant" for item in messages)
+    assert any(item["role"] == "tool" for item in messages)
+
+
+def test_main_session_falls_back_without_llm(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    _candidate_id = _candidate(router, service, tmp_path)
+    session = MainSession(router.db, router, llm=None)
+    results = session.run_once()
+    assert results and results[0]["kind"] == "accept"
+    assert router.list_candidates()[0]["state"] == "decided"

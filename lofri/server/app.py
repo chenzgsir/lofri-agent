@@ -69,6 +69,7 @@ from lofri.service.state_machine import TERMINAL, ThreadStatus
 from lofri.service.thread_service import ThreadService, service_for
 from lofri.store.migrate import current_version
 from lofri.superagent.github_source import handle_github_event
+from lofri.superagent.main_session import MainSession
 from lofri.superagent.router import RouterEngine
 from lofri.superagent.service import SuperagentService
 
@@ -392,6 +393,7 @@ def create_app(
                 payload,
                 event=event,
                 delivery_id=request.headers.get("x-github-delivery", ""),
+                main_session=_main_session(),
             )
             return {"ok": True, "superagent": result}
         if event != "pull_request":
@@ -494,6 +496,18 @@ def create_app(
 
     def _router() -> RouterEngine:
         return RouterEngine(thread_service.db, _superagent())
+
+    def _main_session() -> MainSession:
+        llm = None
+        try:
+            llm = llm_factory(resolved_settings)
+        except Exception:
+            llm = None
+        return MainSession(thread_service.db, _router(), llm=llm)
+
+    @api.post("/superagent/router/run")
+    def superagent_router_run() -> dict[str, Any]:
+        return {"results": _main_session().run_once()}
 
     @api.get("/superagent/router")
     def superagent_router() -> dict[str, Any]:

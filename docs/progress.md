@@ -2,6 +2,33 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-10 · P7.3 LLM Main Session
+
+**已完成**
+
+- `MainSession`：持久主会话消息 + LLM + `route` 工具。
+- 显式 candidate 由 Main Session 决策；推断 candidate 仍走安全 Eval。
+- Webhook 已接入 Main Session；LLM 失败回退 `auto_route`。
+- API `POST /superagent/router/run`。
+- 详见 [docs/superagent-p7-3.md](./superagent-p7-3.md)。
+
+**验证**
+
+- `test_main_session.py` 2 passed；全量 **159 passed**；ruff/mypy 全绿。
+
+**仍未完成**
+
+- 完整 Main Session 工具集、Effect 执行、Input delivery、独立 Main Thread role、Panel Router tab。
+
+**下一步 P7.4**
+
+- Effect/Passes 执行循环
+- Input delivery
+- Main Session 工具扩展
+- Panel Router tab
+
+---
+
 ## 2026-11-10 · P7.2 Webhook → Router Candidate
 
 **已完成**

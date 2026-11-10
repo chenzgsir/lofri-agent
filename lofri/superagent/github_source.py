@@ -13,6 +13,7 @@ from typing import Any
 
 from lofri.github import GitHubError, add_issue_comment
 from lofri.service.thread_service import ThreadService
+from lofri.superagent.main_session import MainSession
 from lofri.superagent.router import RouterEngine
 from lofri.superagent.service import SuperagentService
 from lofri.worktree import create_worktree
@@ -122,6 +123,7 @@ def handle_github_event(
     *,
     event: str,
     delivery_id: str = "",
+    main_session: MainSession | None = None,
 ) -> dict[str, Any]:
     """Process one GitHub webhook for a Superagent Source instance."""
     if event not in _ACTIONS:
@@ -166,8 +168,11 @@ def handle_github_event(
             service.resume_ticket(ticket_id, actor=actor)
     else:
         router = RouterEngine(service.db, service)
-        candidate = router.enqueue_candidate(trigger_id, strength=None)
-        routed = router.auto_route(str(candidate["candidate_id"]))
+        candidate = router.enqueue_candidate(trigger_id, strength="explicit")
+        if main_session is not None:
+            routed = main_session.decide_candidate(str(candidate["candidate_id"]))
+        else:
+            routed = router.auto_route(str(candidate["candidate_id"]))
         accepted_ticket = routed.get("ticket_id")
         if routed["kind"] != "accept" or not accepted_ticket:
             return {

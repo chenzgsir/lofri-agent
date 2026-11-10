@@ -1,0 +1,183 @@
+"""Persistent Main Session / Router loop (P7.3).
+
+Explicit candidates are decided by a model through the same narrow surface as
+DSH's main session: a candidate card plus a `route` tool. Inferred candidates
+stay on the deterministic/LLM-assessor Eval path so a router cannot accept
+proactive work outside the policy.
+
+The Main Session is persisted in `sa_main_sessions` / `sa_main_messages`; it is
+not a generic chat endpoint. The loop decides queued candidates, records route
+decisions, and falls back to the existing `auto_route` path when no model or no
+valid tool call is available.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from lofri.llm.client import LLMClient
+from lofri.store import repo_router as repo
+from lofri.superagent.router import RouterEngine
+
+ROUTER_SYSTEM = (
+    "You are the Main Session (Router) of a ticket system. Decide queued "
+    "candidates only. Use the route tool with one item per candidate and kind "
+    "accept, attach, stop or ignore. Accept explicit requests as new tickets; "
+    "do not invent implementation plans or requirements. Ignore discussion "
+    "that asks for no work. An inferred candidate must not be accepted here; "
+    "it is assessed by Eval. Keep replies short. If no candidate needs a "
+    "decision, answer DONE."
+)
+
+ROUTE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "route",
+        "description": "Record routing decisions for explicit candidates.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "decisions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "candidate_id": {"type": "string"},
+                            "kind": {
+                                "type": "string",
+                                "enum": ["accept", "attach", "stop", "ignore"],
+                            },
+                            "ticket_id": {"type": "string"},
+                            "reason": {"type": "string"},
+                            "note": {"type": "string"},
+                        },
+                        "required": ["candidate_id", "kind"],
+                    },
+                }
+            },
+            "required": ["decisions"],
+        },
+    },
+}
+
+
+class MainSession:
+    def __init__(
+        self,
+        db: Any,
+        router: RouterEngine,
+        *,
+        llm: LLMClient | None = None,
+    ) -> None:
+        self.db = db
+        self.router = router
+        self.llm = llm
+
+    def run_once(self, *, max_candidates: int = 10) -> list[dict[str, Any]]:
+        candidates = self.router.list_candidates(state="queued", limit=max_candidates)
+        results: list[dict[str, Any]] = []
+        for candidate in candidates:
+            results.append(self.decide_candidate(str(candidate["id"])))
+        return results
+
+    def decide_candidate(self, candidate_id: str) -> dict[str, Any]:
+        candidate = next(
+            (
+                item
+                for item in self.router.list_candidates(limit=1000)
+                if item["id"] == candidate_id
+            ),
+            None,
+        )
+        if candidate is None:
+            raise ValueError(f"candidate not found: {candidate_id}")
+        if candidate.get("state") == "decided":
+            return self.router.auto_route(candidate_id)
+        if candidate.get("strength") != "explicit":
+            return self.router.auto_route(candidate_id)
+        try:
+            delivered = self.router.deliver_candidate(candidate_id)
+        except Exception:
+            delivered = candidate
+        card = self.router.candidate_card(candidate_id)
+        session = self.router.ensure_main_session()
+        return self._decide(session, delivered, card)
+
+    def _decide(
+        self, session: dict[str, Any], candidate: dict[str, Any], card: dict[str, Any]
+    ) -> dict[str, Any]:
+        if self.llm is None:
+            return self.router.auto_route(str(candidate["id"]))
+        card_text = json.dumps(
+            {
+                "candidate": card["candidate"],
+                "title": card["title"],
+                "text": card["text"],
+                "thread": card["thread"],
+                "existing_tickets": self.router.service.list_tickets(limit=20),
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+        repo.append_main_message(
+            self.db.conn,
+            session_id=str(session["id"]),
+            role="user",
+            content=card_text,
+            payload={"kind": "candidate", "candidate_id": candidate["id"]},
+        )
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": ROUTER_SYSTEM},
+            {"role": "user", "content": card_text},
+        ]
+        for _ in range(3):
+            try:
+                response = self.llm.chat(messages, [ROUTE_TOOL])
+            except Exception:
+                return self.router.auto_route(str(candidate["id"]))
+            message = dict(response.message)
+            if not message.get("role"):
+                message["role"] = "assistant"
+            calls = message.get("tool_calls") or []
+            repo.append_main_message(
+                self.db.conn,
+                session_id=str(session["id"]),
+                role="assistant",
+                content=message.get("content"),
+                payload={"tool_calls": calls},
+            )
+            messages.append(message)
+            if not calls:
+                break
+            for call in calls:
+                function = call.get("function") or {}
+                if function.get("name") != "route":
+                    continue
+                try:
+                    args = json.loads(function.get("arguments") or "{}")
+                    decisions = args.get("decisions") or []
+                    normalized = [
+                        dict(
+                            item,
+                            candidate_id=item.get("candidate_id")
+                            or candidate["id"],
+                        )
+                        for item in decisions
+                    ]
+                    routed = self.router.route_batch(normalized)
+                    repo.append_main_message(
+                        self.db.conn,
+                        session_id=str(session["id"]),
+                        role="tool",
+                        content=json.dumps(routed, ensure_ascii=False, default=str),
+                        payload={"tool": "route"},
+                    )
+                    results = [item for item in routed if not item.get("refused")]
+                    if results:
+                        return results[0]
+                except (ValueError, TypeError, KeyError):
+                    continue
+        return self.router.auto_route(str(candidate["id"]))

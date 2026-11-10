@@ -567,8 +567,8 @@ def create_app(
     pass_runner = PassRunner(lambda: _effect_runner().run_due(), interval_s=1.0)
     app.state.pass_runner = pass_runner
     if enable_passes:
-        app.add_event_handler("startup", pass_runner.start)  # type: ignore[attr-defined]
-        app.add_event_handler("shutdown", pass_runner.stop)  # type: ignore[attr-defined]
+        app.router.add_event_handler("startup", pass_runner.start)
+        app.router.add_event_handler("shutdown", pass_runner.stop)
 
     @api.get("/superagent/router")
     def superagent_router() -> dict[str, Any]:

@@ -74,9 +74,24 @@ POST /api/v1/superagent/router/route
 
 ## 下一阶段 P7.2
 
-1. Webhook → `enqueue_candidate`，不再直接 evaluate。
-2. Router pass：deliver candidate + run Router decision。
-3. 让 Main Session 成为独立 role（复用 Thread + Router preset/tools）。
-4. 实现 attach。
-5. Effects 执行 launch/delivery/relay。
-6. Panel Router tab。
+### 已完成（P7.2a）
+
+1. Webhook 改为 `enqueue_candidate` → `auto_route`，不再直接 evaluate/create ticket。
+2. `auto_route` 记录 `sa_route_decisions`；候选状态由 Router 管理。
+3. `attach`：Router 将 Trigger 作为 `sa_inputs` 投递到已有 Ticket；ended Ticket 会 resume。
+4. Router API 已可用；webhook 测试断言 route decision 与 Main Session。
+
+### 仍未完成
+
+1. 真正的 LLM Main Session 自主决策；当前 `auto_route` 仍复用 Eval gate/LLM assessor。
+2. Effect handler：launch/delivery/relay 尚未执行。
+3. Input 尚未投递给 Executor。
+4. Panel Router tab。
+5. Main Session 独立 Thread role / Router prompt / 工具集。
+
+### 下一阶段 P7.3
+
+1. Main Session 独立 role（复用 Thread + Router preset/tools）。
+2. Effects 执行循环（Passes）。
+3. Input delivery + worker wake。
+4. Panel Router tab。

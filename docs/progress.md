@@ -2,6 +2,28 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-10 · P7.2 Webhook → Router Candidate
+
+**已完成**
+
+- GitHub webhook 新请求改为 `enqueue_candidate` → `auto_route`，不再直接创建 Ticket。
+- 每次路由记录 `sa_route_decisions`；候选状态由 Router 管理。
+- `attach`：Trigger 作为 `sa_inputs` 投递到已有 Ticket；ended Ticket 自动 resume。
+- Router API 与 Main Session 持久化可用。
+- `auto_route` 当前复用 Eval gate/LLM assessor 做决策，尚未换成 LLM Main Session。
+
+**验证**
+
+- webhook 测试断言候选/route decision/Main Session。
+- Router attach 测试。
+- 全量 **157 passed**；ruff/mypy 全绿。
+
+**仍缺**
+
+- LLM Main Session 自主路由；Effect handler；Input delivery；Panel Router tab。
+
+---
+
 ## 2026-11-10 · P7.1 Router / Main Session 内核
 
 **目标**：从 DSH 源码对齐 Main Session / Router 分层，先建持久化内核。

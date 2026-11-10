@@ -13,6 +13,7 @@ from typing import Any
 
 from lofri.github import GitHubError, add_issue_comment
 from lofri.service.thread_service import ThreadService
+from lofri.superagent.router import RouterEngine
 from lofri.superagent.service import SuperagentService
 from lofri.worktree import create_worktree
 
@@ -164,13 +165,15 @@ def handle_github_event(
         if existing_ticket["state"] == "ended":
             service.resume_ticket(ticket_id, actor=actor)
     else:
-        evaluation = service.evaluate_with_policy(trigger_id)
-        accepted_ticket = evaluation.get("ticket_id")
-        if evaluation["decision"] != "accept" or not accepted_ticket:
+        router = RouterEngine(service.db, service)
+        candidate = router.enqueue_candidate(trigger_id, strength=None)
+        routed = router.auto_route(str(candidate["candidate_id"]))
+        accepted_ticket = routed.get("ticket_id")
+        if routed["kind"] != "accept" or not accepted_ticket:
             return {
                 "ok": True,
-                "ignored": evaluation["reason"],
-                "eval": evaluation,
+                "ignored": routed.get("reason") or "router did not accept",
+                "route": routed,
                 "actor": actor,
                 "trigger_id": trigger_id,
                 "thread_id": thread_id,

@@ -233,6 +233,16 @@ def list_route_decisions(
     )
 
 
+def get_route_decision_for_candidate(
+    conn: sqlite3.Connection, candidate_id: str
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sa_route_decisions WHERE candidate_id = ?"
+        " ORDER BY created_at DESC LIMIT 1",
+        (candidate_id,),
+    ).fetchone()
+
+
 def enqueue_effect(
     conn: sqlite3.Connection,
     *,

@@ -99,6 +99,31 @@ def test_route_ignore_and_batch(
     assert router.service.list_tickets() == []
 
 
+def test_route_attach_adds_ticket_input(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    thread_id, first_trigger = _trigger(router, service, tmp_path)
+    ticket_id = router.service.evaluate(first_trigger)["ticket_id"]
+    second_trigger = router.service.ingest_trigger(
+        thread_id,
+        external_id="router-attach",
+        kind="issue_comment",
+        actor="bob",
+        payload={"title": "Follow-up", "body": "attach this"},
+    )["trigger_id"]
+    candidate = router.enqueue_candidate(second_trigger, strength="inferred")
+    result = router.route(
+        candidate["candidate_id"],
+        kind="attach",
+        ticket_id=ticket_id,
+        note="follow-up",
+    )
+    assert result["kind"] == "attach"
+    assert result["ticket_id"] == ticket_id
+    inputs = router.list_inputs(ticket_id)
+    assert inputs and inputs[-1]["trigger_id"] == second_trigger
+
+
 def test_effect_queue_and_inputs(
     router: RouterEngine, service: ThreadService, tmp_path: Path
 ) -> None:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from lofri.errors import ConflictError, NotFoundError
@@ -118,11 +119,7 @@ class RouterEngine:
     def deliver_candidate(
         self, candidate_id: str, *, timeout_seconds: int = 60
     ) -> dict[str, Any]:
-        from datetime import UTC, datetime, timedelta
-
-        deadline = (
-            datetime.now(UTC) + timedelta(seconds=timeout_seconds)
-        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        deadline = _deadline(timeout_seconds)
         with self.db.transaction() as conn:
             candidate = repo.get_candidate(conn, candidate_id)
             if candidate is None:
@@ -157,8 +154,6 @@ class RouterEngine:
     ) -> dict[str, Any]:
         if kind not in ROUTE_KINDS:
             raise ValueError(f"unsupported route kind: {kind}")
-        if kind == "attach":
-            raise NotImplementedError("attach is part of P7.2")
         with self.db.transaction() as conn:
             candidate = repo.get_candidate(conn, candidate_id)
             if candidate is None:
@@ -181,6 +176,19 @@ class RouterEngine:
                     strength=str(candidate["strength"] or "inferred"),
                     reason=reason or "router ignore",
                 )
+            elif kind == "attach":
+                if not ticket_id:
+                    raise ValueError("attach requires ticket_id")
+                ticket = self.service.get_ticket(ticket_id)
+                if ticket["state"] == "ended":
+                    self.service.resume_ticket(ticket_id, actor="router")
+                repo.create_input(
+                    conn,
+                    ticket_id=ticket_id,
+                    trigger_id=trigger_id,
+                    payload={"note": note or ""},
+                )
+                ticket_id = ticket["id"]
             else:  # stop
                 if not ticket_id:
                     raise ValueError("stop requires ticket_id")
@@ -216,6 +224,90 @@ class RouterEngine:
                 "kind": kind,
                 "ticket_id": ticket_id,
                 "reason": reason,
+            }
+
+    def auto_route(self, candidate_id: str) -> dict[str, Any]:
+        """Route a candidate through the existing gate/assessment, recording a RouteDecision.
+
+        This is the P7.2 bridge: the Router owns the queue/decision record while
+        the Eval gate + LLM assessor decide accept/ignore. A later phase moves
+        the decision itself into the Main Session.
+        """
+        with self.db.transaction() as conn:
+            candidate = repo.get_candidate(conn, candidate_id)
+            if candidate is None:
+                raise NotFoundError(f"candidate not found: {candidate_id}")
+            if candidate["state"] == "decided":
+                decision = repo.get_route_decision_for_candidate(conn, candidate_id)
+                decided_ticket = (
+                    str(decision["ticket_id"])
+                    if decision is not None and decision["ticket_id"]
+                    else None
+                )
+                return {
+                    "candidate_id": candidate_id,
+                    "kind": str(decision["kind"]) if decision else "ignore",
+                    "ticket_id": decided_ticket,
+                    "reason": "already decided",
+                }
+            trigger_id = str(candidate["trigger_id"])
+            if candidate["state"] == "queued":
+                repo.mark_candidate_delivered(
+                    conn,
+                    candidate_id,
+                    deadline=_deadline(),
+                )
+        evaluation = self.service.evaluate_with_policy(trigger_id)
+        ticket_id = evaluation.get("ticket_id")
+        kind = "accept" if evaluation["decision"] == "accept" and ticket_id else "ignore"
+        with self.db.transaction() as conn:
+            current = repo.get_candidate(conn, candidate_id)
+            if current is None:
+                raise NotFoundError(f"candidate not found: {candidate_id}")
+            if current["state"] == "decided":
+                decision = repo.get_route_decision_for_candidate(conn, candidate_id)
+                decided_ticket = (
+                    str(decision["ticket_id"])
+                    if decision is not None and decision["ticket_id"]
+                    else ticket_id
+                )
+                return {
+                    "candidate_id": candidate_id,
+                    "kind": str(decision["kind"]) if decision else kind,
+                    "ticket_id": decided_ticket,
+                    "reason": "already decided",
+                }
+            repo.mark_candidate_decided(conn, candidate_id)
+            decision_id = repo.create_route_decision(
+                conn,
+                candidate_id=candidate_id,
+                trigger_id=trigger_id,
+                kind=kind,
+                ticket_id=ticket_id,
+                reason=str(evaluation.get("reason") or ""),
+            )
+            repo.append_main_message(
+                conn,
+                session_id=str(current["session_id"]),
+                role="system",
+                content=f"Auto route {kind}",
+                payload={
+                    "kind": "route_decision",
+                    "candidate_id": candidate_id,
+                    "route_decision_id": decision_id,
+                    "route_kind": kind,
+                    "ticket_id": ticket_id,
+                    "eval": evaluation,
+                },
+            )
+            repo.touch_main_session(conn, str(current["session_id"]))
+            return {
+                "candidate_id": candidate_id,
+                "route_decision_id": decision_id,
+                "kind": kind,
+                "ticket_id": ticket_id,
+                "reason": str(evaluation.get("reason") or ""),
+                "eval": evaluation,
             }
 
     def route_batch(self, decisions: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -284,9 +376,18 @@ class RouterEngine:
             )
             return _row(repo.get_input(conn, input_id))
 
+    def list_inputs(self, ticket_id: str) -> list[dict[str, Any]]:
+        return [_row(row) for row in repo.list_inputs(self.db.conn, ticket_id)]
+
 
 def _candidate_by_trigger(conn: Any, trigger_id: str) -> Any:
     return repo.get_candidate_by_trigger(conn, trigger_id)
+
+
+def _deadline(seconds: int = 60) -> str:
+    return (
+        datetime.now(UTC) + timedelta(seconds=seconds)
+    ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _loads(value: str | None) -> dict[str, Any]:

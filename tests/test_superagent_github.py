@@ -9,6 +9,7 @@ from lofri.service.thread_service import ThreadService
 from lofri.store.db import Database
 from lofri.superagent import SuperagentService, TicketState
 from lofri.superagent.github_source import handle_github_event
+from lofri.superagent.router import RouterEngine
 
 
 @pytest.fixture()
@@ -69,6 +70,10 @@ def test_issue_webhook_creates_ticket_assignment_and_reply(
     assert service.get_thread(result["assignment"]["executor_thread_id"]) is not None
     assert result["channel"]["dry_run"] is True
     assert "dry_run" in result["channel"]
+    router = RouterEngine(service.db, sa)
+    decisions = router.list_route_decisions()
+    assert decisions and decisions[0]["kind"] == "accept"
+    assert router.main_session()["session"]["id"]
 
 
 def test_issue_webhook_ignores_non_allowlisted_actor(

@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from lofri.service.thread_service import ThreadService
+from lofri.store.db import Database
+from lofri.superagent import SuperagentService
+from lofri.superagent.router import RouterEngine
+
+
+@pytest.fixture()
+def router(db: Database, service: ThreadService) -> RouterEngine:
+    return RouterEngine(db, SuperagentService(db, service))
+
+
+def _trigger(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> tuple[str, str]:
+    service.ensure_project("demo", tmp_path / "workspace")
+    source_id = router.service.create_source("github", "router/repo")
+    thread_id = router.service.create_thread(source_id, "router/repo#1", "Router test")
+    trigger_id = router.service.ingest_trigger(
+        thread_id,
+        external_id="router-1",
+        kind="issues",
+        actor="alice",
+        payload={"title": "Router test", "body": "Please route this"},
+    )["trigger_id"]
+    return thread_id, trigger_id
+
+
+def test_main_session_is_persistent(router: RouterEngine) -> None:
+    first = router.ensure_main_session()
+    second = router.ensure_main_session()
+    assert first["id"] == second["id"]
+    detail = router.main_session()
+    assert detail["messages"][0]["role"] == "system"
+
+
+def test_candidate_queue_delivery_and_accept(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    _thread_id, trigger_id = _trigger(router, service, tmp_path)
+    queued = router.enqueue_candidate(trigger_id, strength="explicit")
+    duplicate = router.enqueue_candidate(trigger_id, strength="explicit")
+    assert queued["candidate_id"] == duplicate["candidate_id"]
+    assert duplicate["created"] is False
+
+    card = router.candidate_card(queued["candidate_id"])
+    assert card["title"] == "Router test"
+    assert card["text"] == "Please route this"
+
+    delivered = router.deliver_candidate(queued["candidate_id"])
+    assert delivered["state"] == "delivered"
+    assert delivered["deadline"]
+
+    result = router.route(
+        queued["candidate_id"], kind="accept", reason="explicit request"
+    )
+    assert result["kind"] == "accept"
+    assert result["ticket_id"]
+    assert router.list_candidates()[0]["state"] == "decided"
+    assert router.list_route_decisions()[0]["kind"] == "accept"
+    assert router.service.list_tickets()[0]["id"] == result["ticket_id"]
+    messages = router.main_session()["messages"]
+    assert any(item.get("payload", {}).get("kind") == "candidate" for item in messages)
+
+
+def test_route_ignore_and_batch(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    _thread_id, trigger_id = _trigger(router, service, tmp_path)
+    second = router.service.ingest_trigger(
+        _thread_id,
+        external_id="router-2",
+        kind="issues",
+        actor="bob",
+        payload={"title": "Chatter", "body": "hello"},
+    )["trigger_id"]
+    first_candidate = router.enqueue_candidate(trigger_id, strength="explicit")
+    second_candidate = router.enqueue_candidate(second, strength="inferred")
+    results = router.route_batch(
+        [
+            {
+                "candidate_id": first_candidate["candidate_id"],
+                "kind": "ignore",
+                "reason": "chatter",
+            },
+            {
+                "candidate_id": second_candidate["candidate_id"],
+                "kind": "ignore",
+                "reason": "not work",
+            },
+        ]
+    )
+    assert [item["kind"] for item in results] == ["ignore", "ignore"]
+    assert router.service.list_tickets() == []
+
+
+def test_effect_queue_and_inputs(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    _thread_id, trigger_id = _trigger(router, service, tmp_path)
+    ticket_id = router.service.evaluate(trigger_id)["ticket_id"]
+    router.enqueue_effect(
+        "launch",
+        "ticket:1",
+        {"ticket_id": ticket_id},
+        due_at="2000-01-01T00:00:00.000Z",
+    )
+    due = router.due_effects(now="2099-01-01T00:00:00.000Z")
+    assert due and due[0]["kind"] == "launch"
+    created = router.create_input(ticket_id, trigger_id=trigger_id, payload={"x": 1})
+    assert created["ticket_id"] == ticket_id

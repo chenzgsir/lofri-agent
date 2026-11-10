@@ -54,10 +54,12 @@ from lofri.server.schemas import (
     RunStatusOut,
     StepOut,
     SuperagentAnswerRequest,
+    SuperagentCandidateRequest,
     SuperagentPolicyRequest,
     SuperagentReportRequest,
     SuperagentRestartRequest,
     SuperagentRetryRequest,
+    SuperagentRouteRequest,
     SuperagentSourceRequest,
     TestLlmResponse,
     ThreadSummary,
@@ -67,6 +69,7 @@ from lofri.service.state_machine import TERMINAL, ThreadStatus
 from lofri.service.thread_service import ThreadService, service_for
 from lofri.store.migrate import current_version
 from lofri.superagent.github_source import handle_github_event
+from lofri.superagent.router import RouterEngine
 from lofri.superagent.service import SuperagentService
 
 DEFAULT_WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
@@ -488,6 +491,53 @@ def create_app(
         return SuperagentService(
             thread_service.db, thread_service, assessor=assessor
         )
+
+    def _router() -> RouterEngine:
+        return RouterEngine(thread_service.db, _superagent())
+
+    @api.get("/superagent/router")
+    def superagent_router() -> dict[str, Any]:
+        return _router().main_session()
+
+    @api.get("/superagent/candidates")
+    def superagent_candidates(
+        state: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        return _router().list_candidates(state=state, limit=limit)
+
+    @api.post("/superagent/candidates")
+    def superagent_enqueue_candidate(payload: SuperagentCandidateRequest) -> dict[str, Any]:
+        try:
+            return _router().enqueue_candidate(
+                payload.trigger_id,
+                strength=payload.strength,
+                policy_version=payload.policy_version,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.post("/superagent/candidates/{candidate_id}/deliver")
+    def superagent_deliver_candidate(candidate_id: str) -> dict[str, Any]:
+        try:
+            return _router().deliver_candidate(candidate_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @api.get("/superagent/route-decisions")
+    def superagent_route_decisions(
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        return _router().list_route_decisions(limit=limit)
+
+    @api.post("/superagent/router/route")
+    def superagent_route(payload: SuperagentRouteRequest) -> dict[str, Any]:
+        results = _router().route_batch(
+            [item.model_dump() for item in payload.decisions]
+        )
+        return {"results": results}
 
     @api.get("/superagent/sources")
     def superagent_sources() -> list[dict[str, Any]]:

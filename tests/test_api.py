@@ -418,6 +418,52 @@ def test_superagent_executor_run_reports_ready(
     assert detail["reports"][-1]["kind"] == "ready"
 
 
+def test_router_api(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    from lofri.superagent import SuperagentService
+
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    superagent = SuperagentService(service.db, service)
+    source_id = superagent.create_source(
+        "github", "owner/router", {"repo": "owner/router", "project": "demo"}
+    )
+    thread_id = superagent.create_thread(source_id, "owner/router#1", "Router API")
+    trigger_id = superagent.ingest_trigger(
+        thread_id,
+        external_id="router-api-1",
+        kind="issues",
+        actor="alice",
+        payload={"title": "Router API", "body": "route me"},
+    )["trigger_id"]
+
+    created = client.post(
+        "/api/v1/superagent/candidates",
+        json={"trigger_id": trigger_id, "strength": "explicit"},
+    )
+    assert created.status_code == 200, created.text
+    candidate_id = created.json()["candidate_id"]
+    delivered = client.post(f"/api/v1/superagent/candidates/{candidate_id}/deliver")
+    assert delivered.status_code == 200, delivered.text
+    routed = client.post(
+        "/api/v1/superagent/router/route",
+        json={
+            "decisions": [
+                {
+                    "candidate_id": candidate_id,
+                    "kind": "accept",
+                    "reason": "explicit API request",
+                }
+            ]
+        },
+    )
+    assert routed.status_code == 200, routed.text
+    assert routed.json()["results"][0]["ticket_id"]
+    assert client.get("/api/v1/superagent/router").status_code == 200
+    assert client.get("/api/v1/superagent/route-decisions").json()[0]["kind"] == "accept"
+
+
 def test_superagent_source_and_policy_api(
     api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
 ) -> None:

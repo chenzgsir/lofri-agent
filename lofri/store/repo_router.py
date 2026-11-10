@@ -1,0 +1,322 @@
+"""Router / Main Session persistence.
+
+SQL stays in the store layer; the Router engine owns transitions.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+
+from lofri.ids import new_id
+from lofri.timeutil import utcnow_iso
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def create_main_session(
+    conn: sqlite3.Connection, *, now: str | None = None
+) -> str:
+    session_id = new_id("ms")
+    stamp = now or utcnow_iso()
+    conn.execute(
+        "INSERT INTO sa_main_sessions (id, status, created_at, last_active_at, metadata_json)"
+        " VALUES (?, 'idle', ?, ?, '{}')",
+        (session_id, stamp, stamp),
+    )
+    return session_id
+
+
+def get_main_session(conn: sqlite3.Connection, session_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sa_main_sessions WHERE id = ?", (session_id,)
+    ).fetchone()
+
+
+def latest_main_session(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sa_main_sessions ORDER BY created_at DESC LIMIT 1"
+    ).fetchone()
+
+
+def touch_main_session(
+    conn: sqlite3.Connection,
+    session_id: str,
+    *,
+    status: str | None = None,
+    now: str | None = None,
+) -> None:
+    if status is None:
+        conn.execute(
+            "UPDATE sa_main_sessions SET last_active_at = ? WHERE id = ?",
+            (now or utcnow_iso(), session_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE sa_main_sessions SET last_active_at = ?, status = ? WHERE id = ?",
+            (now or utcnow_iso(), status, session_id),
+        )
+
+
+def append_main_message(
+    conn: sqlite3.Connection,
+    *,
+    session_id: str,
+    role: str,
+    content: str | None = None,
+    payload: dict[str, Any] | None = None,
+    now: str | None = None,
+) -> str:
+    message_id = new_id("msm")
+    conn.execute(
+        "INSERT INTO sa_main_messages"
+        " (id, session_id, role, content, payload_json, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (message_id, session_id, role, content, _json(payload or {}), now or utcnow_iso()),
+    )
+    return message_id
+
+
+def list_main_messages(
+    conn: sqlite3.Connection, session_id: str, limit: int = 200
+) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM sa_main_messages WHERE session_id = ?"
+            " ORDER BY created_at LIMIT ?",
+            (session_id, limit),
+        ).fetchall()
+    )
+
+
+def create_candidate(
+    conn: sqlite3.Connection,
+    *,
+    session_id: str,
+    trigger_id: str,
+    thread_id: str,
+    eval_id: str | None,
+    strength: str | None,
+    basis: dict[str, Any] | None,
+    policy_version: int | None,
+    now: str | None = None,
+) -> str | None:
+    candidate_id = new_id("cand")
+    try:
+        conn.execute(
+            "INSERT INTO sa_candidates"
+            " (id, session_id, trigger_id, thread_id, eval_id, strength,"
+            "  basis_json, state, policy_version, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+            (
+                candidate_id,
+                session_id,
+                trigger_id,
+                thread_id,
+                eval_id,
+                strength,
+                _json(basis or {}),
+                policy_version,
+                now or utcnow_iso(),
+            ),
+        )
+    except sqlite3.IntegrityError:
+        return None
+    return candidate_id
+
+
+def get_candidate(conn: sqlite3.Connection, candidate_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sa_candidates WHERE id = ?", (candidate_id,)
+    ).fetchone()
+
+
+def get_candidate_by_trigger(
+    conn: sqlite3.Connection, trigger_id: str
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sa_candidates WHERE trigger_id = ?", (trigger_id,)
+    ).fetchone()
+
+
+def list_candidates(
+    conn: sqlite3.Connection, *, state: str | None = None, limit: int = 100
+) -> list[sqlite3.Row]:
+    if state:
+        return list(
+            conn.execute(
+                "SELECT * FROM sa_candidates WHERE state = ? ORDER BY created_at LIMIT ?",
+                (state, limit),
+            ).fetchall()
+        )
+    return list(
+        conn.execute(
+            "SELECT * FROM sa_candidates ORDER BY created_at LIMIT ?", (limit,)
+        ).fetchall()
+    )
+
+
+def mark_candidate_delivered(
+    conn: sqlite3.Connection,
+    candidate_id: str,
+    *,
+    deadline: str,
+    now: str | None = None,
+) -> bool:
+    cursor = conn.execute(
+        "UPDATE sa_candidates SET state = 'delivered', delivered_at = ?, deadline = ?"
+        " WHERE id = ? AND state = 'queued'",
+        (now or utcnow_iso(), deadline, candidate_id),
+    )
+    return cursor.rowcount == 1
+
+
+def mark_candidate_decided(
+    conn: sqlite3.Connection, candidate_id: str, *, now: str | None = None
+) -> None:
+    conn.execute(
+        "UPDATE sa_candidates SET state = 'decided', decided_at = ? WHERE id = ?",
+        (now or utcnow_iso(), candidate_id),
+    )
+
+
+def mark_candidate_expired(
+    conn: sqlite3.Connection, candidate_id: str, *, now: str | None = None
+) -> None:
+    conn.execute(
+        "UPDATE sa_candidates SET state = 'expired', decided_at = ? WHERE id = ?",
+        (now or utcnow_iso(), candidate_id),
+    )
+
+
+def create_route_decision(
+    conn: sqlite3.Connection,
+    *,
+    candidate_id: str,
+    trigger_id: str,
+    kind: str,
+    ticket_id: str | None = None,
+    reason: str = "",
+    note: str | None = None,
+    now: str | None = None,
+) -> str:
+    decision_id = new_id("rte")
+    conn.execute(
+        "INSERT INTO sa_route_decisions"
+        " (id, candidate_id, trigger_id, kind, ticket_id, reason, note, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            decision_id,
+            candidate_id,
+            trigger_id,
+            kind,
+            ticket_id,
+            reason,
+            note,
+            now or utcnow_iso(),
+        ),
+    )
+    return decision_id
+
+
+def list_route_decisions(
+    conn: sqlite3.Connection, *, limit: int = 100
+) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM sa_route_decisions ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    )
+
+
+def enqueue_effect(
+    conn: sqlite3.Connection,
+    *,
+    kind: str,
+    key: str,
+    payload: dict[str, Any] | None = None,
+    due_at: str | None = None,
+    now: str | None = None,
+) -> str:
+    effect_id = new_id("eff")
+    stamp = now or utcnow_iso()
+    conn.execute(
+        "INSERT INTO sa_effects (id, kind, key, payload_json, state, attempts, due_at, created_at)"
+        " VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)"
+        " ON CONFLICT(kind, key) DO UPDATE SET payload_json = excluded.payload_json,"
+        " state = 'pending', attempts = 0, due_at = excluded.due_at, last_error = NULL",
+        (effect_id, kind, key, _json(payload or {}), due_at or stamp, stamp),
+    )
+    return effect_id
+
+
+def due_effects(
+    conn: sqlite3.Connection, *, now: str, limit: int = 50
+) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM sa_effects WHERE state = 'pending' AND due_at <= ?"
+            " ORDER BY due_at, created_at LIMIT ?",
+            (now, limit),
+        ).fetchall()
+    )
+
+
+def mark_effect(
+    conn: sqlite3.Connection,
+    effect_id: str,
+    *,
+    state: str,
+    error: str | None = None,
+    now: str | None = None,
+) -> None:
+    conn.execute(
+        "UPDATE sa_effects SET state = ?, attempts = attempts + 1, last_error = ?,"
+        " due_at = ? WHERE id = ?",
+        (state, error, now or utcnow_iso(), effect_id),
+    )
+
+
+def create_input(
+    conn: sqlite3.Connection,
+    *,
+    ticket_id: str,
+    assignment_id: str | None = None,
+    trigger_id: str | None = None,
+    kind: str = "trigger",
+    payload: dict[str, Any] | None = None,
+    now: str | None = None,
+) -> str:
+    input_id = new_id("inp")
+    conn.execute(
+        "INSERT INTO sa_inputs"
+        " (id, ticket_id, assignment_id, trigger_id, kind, payload_json, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            input_id,
+            ticket_id,
+            assignment_id,
+            trigger_id,
+            kind,
+            _json(payload or {}),
+            now or utcnow_iso(),
+        ),
+    )
+    return input_id
+
+
+def get_input(conn: sqlite3.Connection, input_id: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM sa_inputs WHERE id = ?", (input_id,)).fetchone()
+
+
+def list_inputs(conn: sqlite3.Connection, ticket_id: str) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM sa_inputs WHERE ticket_id = ? ORDER BY created_at",
+            (ticket_id,),
+        ).fetchall()
+    )

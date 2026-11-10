@@ -262,6 +262,24 @@ class SuperagentPolicyRequest(BaseModel):
     rules: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class SuperagentCandidateRequest(BaseModel):
+    trigger_id: str = Field(min_length=1)
+    strength: str | None = Field(default=None, pattern="^(explicit|inferred)$")
+    policy_version: int | None = None
+
+
+class SuperagentRouteItem(BaseModel):
+    candidate_id: str = Field(min_length=1)
+    kind: str = Field(pattern="^(accept|attach|stop|ignore)$")
+    ticket_id: str | None = None
+    reason: str = ""
+    note: str | None = None
+
+
+class SuperagentRouteRequest(BaseModel):
+    decisions: list[SuperagentRouteItem] = Field(min_length=1, max_length=20)
+
+
 class HealthOut(BaseModel):
     status: str
     version: str

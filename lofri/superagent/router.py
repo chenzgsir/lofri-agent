@@ -1,0 +1,307 @@
+"""Router / Main Session engine (P7.1).
+
+This is the first control-plane split: a persistent main session, a queued
+candidate stream, durable route decisions, effects and ticket inputs. The
+existing SuperagentService remains the Ticket/Eval facade for now; the Router
+calls it for accept/ignore and records every routing decision.
+
+Later phases move Ticket creation and assignment launch behind this engine and
+drive it from a real Main Session loop.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+from typing import Any
+
+from lofri.errors import ConflictError, NotFoundError
+from lofri.store import repo_router as repo
+from lofri.store.db import Database
+from lofri.superagent.service import SuperagentService
+from lofri.timeutil import utcnow_iso
+
+CANDIDATE_STATES = {"queued", "delivered", "decided", "expired"}
+ROUTE_KINDS = {"accept", "attach", "stop", "ignore"}
+
+
+class RouterEngine:
+    def __init__(self, db: Database, service: SuperagentService) -> None:
+        self.db = db
+        self.service = service
+
+    # --------------------------------------------------------------- main session
+    def ensure_main_session(self) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            row = repo.latest_main_session(conn)
+            if row is None:
+                session_id = repo.create_main_session(conn)
+                repo.append_main_message(
+                    conn,
+                    session_id=session_id,
+                    role="system",
+                    content="Router main session started",
+                )
+                row = repo.get_main_session(conn, session_id)
+            assert row is not None
+            return _row(row)
+
+    def main_session(self) -> dict[str, Any]:
+        session = self.ensure_main_session()
+        messages = [
+            _row(row)
+            for row in repo.list_main_messages(self.db.conn, str(session["id"]))
+        ]
+        return {"session": session, "messages": messages}
+
+    # ------------------------------------------------------------------ candidates
+    def enqueue_candidate(
+        self,
+        trigger_id: str,
+        *,
+        strength: str | None = None,
+        basis: dict[str, Any] | None = None,
+        policy_version: int | None = None,
+        eval_id: str | None = None,
+    ) -> dict[str, Any]:
+        session = self.ensure_main_session()
+        with self.db.transaction() as conn:
+            trigger = self.service.get_trigger(trigger_id)
+            thread = self.service.get_thread(str(trigger["thread_id"]))
+            candidate_id = repo.create_candidate(
+                conn,
+                session_id=str(session["id"]),
+                trigger_id=trigger_id,
+                thread_id=str(thread["id"]),
+                eval_id=eval_id,
+                strength=strength,
+                basis=basis,
+                policy_version=policy_version,
+            )
+            if candidate_id is None:
+                existing = _candidate_by_trigger(conn, trigger_id)
+                assert existing is not None
+                return {"candidate_id": str(existing["id"]), "created": False}
+            repo.append_main_message(
+                conn,
+                session_id=str(session["id"]),
+                role="system",
+                content=f"Candidate queued for trigger {trigger_id}",
+                payload={"candidate_id": candidate_id, "trigger_id": trigger_id},
+            )
+            repo.touch_main_session(conn, str(session["id"]))
+            return {"candidate_id": candidate_id, "created": True}
+
+    def list_candidates(
+        self, *, state: str | None = None, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        return [
+            _row(row)
+            for row in repo.list_candidates(self.db.conn, state=state, limit=limit)
+        ]
+
+    def candidate_card(self, candidate_id: str) -> dict[str, Any]:
+        candidate = repo.get_candidate(self.db.conn, candidate_id)
+        if candidate is None:
+            raise NotFoundError(f"candidate not found: {candidate_id}")
+        trigger = self.service.get_trigger(str(candidate["trigger_id"]))
+        thread = self.service.get_thread(str(candidate["thread_id"]))
+        payload = _loads(trigger["payload_json"])
+        return {
+            "candidate": _row(candidate),
+            "trigger": _row(trigger),
+            "thread": _row(thread),
+            "title": payload.get("title") or thread["title"],
+            "text": payload.get("body") or "",
+        }
+
+    def deliver_candidate(
+        self, candidate_id: str, *, timeout_seconds: int = 60
+    ) -> dict[str, Any]:
+        from datetime import UTC, datetime, timedelta
+
+        deadline = (
+            datetime.now(UTC) + timedelta(seconds=timeout_seconds)
+        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        with self.db.transaction() as conn:
+            candidate = repo.get_candidate(conn, candidate_id)
+            if candidate is None:
+                raise NotFoundError(f"candidate not found: {candidate_id}")
+            if candidate["state"] != "queued":
+                raise ConflictError(
+                    f"candidate is {candidate['state']}, expected queued"
+                )
+            if not repo.mark_candidate_delivered(
+                conn, candidate_id, deadline=deadline
+            ):
+                raise ConflictError("candidate could not be delivered")
+            card = self.candidate_card(candidate_id)
+            repo.append_main_message(
+                conn,
+                session_id=str(candidate["session_id"]),
+                role="system",
+                content=str(card["title"]),
+                payload={"kind": "candidate", **card},
+            )
+            repo.touch_main_session(conn, str(candidate["session_id"]), status="active")
+            return _row(repo.get_candidate(conn, candidate_id))
+
+    def route(
+        self,
+        candidate_id: str,
+        *,
+        kind: str,
+        ticket_id: str | None = None,
+        note: str | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        if kind not in ROUTE_KINDS:
+            raise ValueError(f"unsupported route kind: {kind}")
+        if kind == "attach":
+            raise NotImplementedError("attach is part of P7.2")
+        with self.db.transaction() as conn:
+            candidate = repo.get_candidate(conn, candidate_id)
+            if candidate is None:
+                raise NotFoundError(f"candidate not found: {candidate_id}")
+            if candidate["state"] == "decided":
+                raise ConflictError("candidate already decided")
+            trigger_id = str(candidate["trigger_id"])
+            if kind == "accept":
+                decision = self.service.evaluate(
+                    trigger_id,
+                    decision="accept",
+                    strength=str(candidate["strength"] or "explicit"),
+                    reason=reason or "router accept",
+                )
+                ticket_id = decision.get("ticket_id")
+            elif kind == "ignore":
+                self.service.evaluate(
+                    trigger_id,
+                    decision="ignore",
+                    strength=str(candidate["strength"] or "inferred"),
+                    reason=reason or "router ignore",
+                )
+            else:  # stop
+                if not ticket_id:
+                    raise ValueError("stop requires ticket_id")
+                self.service.stop_ticket(ticket_id, actor="router")
+            repo.mark_candidate_decided(conn, candidate_id)
+            decision_id = repo.create_route_decision(
+                conn,
+                candidate_id=candidate_id,
+                trigger_id=trigger_id,
+                kind=kind,
+                ticket_id=ticket_id,
+                reason=reason,
+                note=note,
+            )
+            repo.append_main_message(
+                conn,
+                session_id=str(candidate["session_id"]),
+                role="system",
+                content=f"Route {kind}",
+                payload={
+                    "kind": "route_decision",
+                    "candidate_id": candidate_id,
+                    "route_decision_id": decision_id,
+                    "route_kind": kind,
+                    "ticket_id": ticket_id,
+                    "reason": reason,
+                },
+            )
+            repo.touch_main_session(conn, str(candidate["session_id"]))
+            return {
+                "candidate_id": candidate_id,
+                "route_decision_id": decision_id,
+                "kind": kind,
+                "ticket_id": ticket_id,
+                "reason": reason,
+            }
+
+    def route_batch(self, decisions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for item in decisions:
+            try:
+                results.append(
+                    self.route(
+                        str(item["candidate_id"]),
+                        kind=str(item["kind"]),
+                        ticket_id=item.get("ticket_id"),
+                        note=item.get("note"),
+                        reason=str(item.get("reason") or ""),
+                    )
+                )
+            except (NotFoundError, ConflictError, ValueError) as exc:
+                results.append(
+                    {"candidate_id": item.get("candidate_id"), "refused": str(exc)}
+                )
+        return results
+
+    def list_route_decisions(self, limit: int = 100) -> list[dict[str, Any]]:
+        return [
+            _row(row) for row in repo.list_route_decisions(self.db.conn, limit=limit)
+        ]
+
+    # -------------------------------------------------------------------- effects
+    def enqueue_effect(
+        self,
+        kind: str,
+        key: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        due_at: str | None = None,
+    ) -> str:
+        with self.db.transaction() as conn:
+            return repo.enqueue_effect(
+                conn, kind=kind, key=key, payload=payload, due_at=due_at
+            )
+
+    def due_effects(self, *, now: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        stamp = now or utcnow_iso()
+        return [
+            _row(row)
+            for row in repo.due_effects(self.db.conn, now=stamp, limit=limit)
+        ]
+
+    # --------------------------------------------------------------------- inputs
+    def create_input(
+        self,
+        ticket_id: str,
+        *,
+        assignment_id: str | None = None,
+        trigger_id: str | None = None,
+        kind: str = "trigger",
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            input_id = repo.create_input(
+                conn,
+                ticket_id=ticket_id,
+                assignment_id=assignment_id,
+                trigger_id=trigger_id,
+                kind=kind,
+                payload=payload,
+            )
+            return _row(repo.get_input(conn, input_id))
+
+
+def _candidate_by_trigger(conn: Any, trigger_id: str) -> Any:
+    return repo.get_candidate_by_trigger(conn, trigger_id)
+
+
+def _loads(value: str | None) -> dict[str, Any]:
+    if not value:
+        return {}
+    parsed = json.loads(value)
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _row(row: Any) -> dict[str, Any]:
+    if row is None:
+        return {}
+    value = dict(row)
+    for key in ("payload_json", "basis_json", "metadata_json"):
+        if key in value and isinstance(value[key], str):
+            with contextlib.suppress(Exception):
+                value[key.removesuffix("_json")] = json.loads(value[key])
+    return value

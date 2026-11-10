@@ -2,6 +2,34 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-10 · P7.1 Router / Main Session 内核
+
+**目标**：从 DSH 源码对齐 Main Session / Router 分层，先建持久化内核。
+
+**已完成**
+
+- Schema v5：`sa_main_sessions`、`sa_main_messages`、`sa_candidates`、`sa_route_decisions`、`sa_effects`、`sa_inputs`。
+- `RouterEngine`：Main Session 幂等、candidate 队列/投递、accept/ignore/stop、batch、effects、inputs。
+- Router API：main session / candidates / deliver / route decisions / route。
+- 详见 [docs/superagent-p7.md](./superagent-p7.md)。
+
+**验证**
+
+- `test_router.py` 4 passed；Router API 测试；全量 **156 passed**；ruff/mypy 全绿。
+
+**未完成**
+
+- webhook 仍走旧同步路径，Router 未接管 intake。
+- 无 LLM Main Session、attach、effect 执行循环、Panel Router tab。
+
+**下一步（P7.2）**
+
+- Webhook → candidate 队列
+- Main Session role/tools
+- attach / effect handlers / Panel
+
+---
+
 ## 2026-11-09 · P6.3 LLM Assessor 实测
 
 **已完成**

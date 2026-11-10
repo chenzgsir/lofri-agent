@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from pathlib import Path
 
@@ -21,7 +21,7 @@ def test_init_and_doctor(tmp_path: Path, monkeypatch) -> None:  # type: ignore[n
     runner = CliRunner()
     init = runner.invoke(app, ["init"])
     assert init.exit_code == 0, init.output
-    assert "schema   v4" in init.output
+    assert "schema   v5" in init.output
     doctor = runner.invoke(app, ["doctor"])
     assert doctor.exit_code == 0, doctor.output
     assert "journal  wal" in doctor.output
@@ -54,3 +54,4 @@ def test_llm_provider_commands(tmp_path: Path, monkeypatch) -> None:  # type: ig
     scripted = runner.invoke(app, ["llm", "test", "--provider", "scripted"])
     assert scripted.exit_code == 0, scripted.output
     assert "scripted provider" in scripted.output
+

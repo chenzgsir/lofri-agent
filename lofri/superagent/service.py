@@ -218,6 +218,12 @@ class SuperagentService:
             raise NotFoundError(f"thread not found: {thread_id}")
         return _row(row)
 
+    def get_trigger(self, trigger_id: str) -> dict[str, Any]:
+        row = repo.get_trigger(self.db.conn, trigger_id)
+        if row is None:
+            raise NotFoundError(f"trigger not found: {trigger_id}")
+        return _row(row)
+
     def list_threads(self, limit: int = 100) -> list[dict[str, Any]]:
         return [_row(row) for row in repo.list_threads(self.db.conn, limit=limit)]
 

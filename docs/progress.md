@@ -2,6 +2,29 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · P7.8 Project 级并发控制
+
+**已完成**
+
+- `RunManager.active_thread_ids()`。
+- `EffectRunner.can_launch(thread_id)` 按 Project 的 `max_parallel` 控制 launch。
+- Project 缺失时回退 `superagent_max_parallel`。
+- 全量 **166 passed**；ruff/mypy 全绿。
+- 详见 [docs/superagent-p7-8.md](./superagent-p7-8.md)。
+
+**未完成**
+
+- input steer、Main Session 工具集、SSE、approval 安全、队列优先级。
+
+**下一步 P7.9**
+
+- Approval 安全策略
+- Input steer / Worker inbox
+- Main Session eval/read/reply
+- SSE
+
+---
+
 ## 2026-11-10 · P7.7 Worker Slot 并发控制
 
 **已完成**

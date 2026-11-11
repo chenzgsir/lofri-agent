@@ -553,15 +553,33 @@ def create_app(
                 RunRequest(mode="agent", max_steps=32),
             )
 
+        def can_launch(thread_id: str) -> bool:
+            thread = thread_service.get_thread(thread_id)
+            if thread is None:
+                return False
+            project_name = str(thread["project_name"])
+            project = thread_service.get_project_by_name(project_name)
+            limit = (
+                int(project["max_parallel"])
+                if project is not None
+                else resolved_settings.superagent_max_parallel
+            )
+            active = 0
+            for active_thread_id in run_manager.active_thread_ids():
+                active_thread = thread_service.get_thread(active_thread_id)
+                if (
+                    active_thread is not None
+                    and str(active_thread["project_name"]) == project_name
+                ):
+                    active += 1
+            return active < limit
+
         return EffectRunner(
             thread_service.db,
             _router(),
             launch=launch,
             deliver=_deliver_input,
-            can_launch=lambda: (
-                run_manager.active_count()
-                < resolved_settings.superagent_max_parallel
-            ),
+            can_launch=can_launch,
         )
 
     @api.post("/superagent/passes")

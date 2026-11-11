@@ -54,6 +54,14 @@ class RunManager:
         with self._lock:
             return sum(1 for record in self._runs.values() if record.state == "running")
 
+    def active_thread_ids(self) -> list[str]:
+        with self._lock:
+            return [
+                thread_id
+                for thread_id, record in self._runs.items()
+                if record.state == "running"
+            ]
+
     def start(self, thread_id: str, request: RunRequest) -> RunRecord:
         thread = self.service.get_thread(thread_id)
         if thread is None:

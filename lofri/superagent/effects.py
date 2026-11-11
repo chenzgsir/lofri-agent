@@ -26,7 +26,7 @@ class EffectRunner:
         *,
         launch: Callable[[str], Any] | None = None,
         deliver: Callable[[str, str], Any] | None = None,
-        can_launch: Callable[[], bool] | None = None,
+        can_launch: Callable[[str], bool] | None = None,
     ) -> None:
         self.db = db
         self.router = router
@@ -46,7 +46,9 @@ class EffectRunner:
                     thread_id = str(payload.get("executor_thread_id") or "")
                     if not thread_id or self.launch is None:
                         raise RuntimeError("launch handler or executor thread missing")
-                    if self.can_launch is not None and not self.can_launch():
+                    if self.can_launch is not None and not self.can_launch(
+                        thread_id
+                    ):
                         results.append(
                             {
                                 "effect_id": effect_id,

@@ -65,6 +65,7 @@ class RouterEngine:
         policy_version: int | None = None,
         eval_id: str | None = None,
         priority: int = 0,
+        now: str | None = None,
     ) -> dict[str, Any]:
         session = self.ensure_main_session()
         with self.db.transaction() as conn:
@@ -80,6 +81,7 @@ class RouterEngine:
                 basis=basis,
                 policy_version=policy_version,
                 priority=priority,
+                now=now,
             )
             if candidate_id is None:
                 existing = _candidate_by_trigger(conn, trigger_id)
@@ -98,10 +100,20 @@ class RouterEngine:
     def list_candidates(
         self, *, state: str | None = None, limit: int = 100
     ) -> list[dict[str, Any]]:
-        return [
+        candidates = [
             _row(row)
             for row in repo.list_candidates(self.db.conn, state=state, limit=limit)
         ]
+        now = datetime.now(UTC)
+        for candidate in candidates:
+            candidate["effective_priority"] = _effective_priority(candidate, now)
+        candidates.sort(
+            key=lambda item: (
+                -int(item["effective_priority"]),
+                str(item["created_at"]),
+            )
+        )
+        return candidates
 
     def candidate_card(self, candidate_id: str) -> dict[str, Any]:
         candidate = repo.get_candidate(self.db.conn, candidate_id)
@@ -396,6 +408,22 @@ def _deadline(seconds: int = 60) -> str:
     return (
         datetime.now(UTC) + timedelta(seconds=seconds)
     ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _effective_priority(candidate: dict[str, Any], now: datetime) -> int:
+    """Aging: +1 effective priority per 10 minutes waiting, capped at +50."""
+    priority = int(candidate.get("priority") or 0)
+    if candidate.get("state") not in {"queued", "delivered"}:
+        return priority
+    created = candidate.get("created_at")
+    if not created:
+        return priority
+    try:
+        created_at = datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+        age_minutes = max(0.0, (now - created_at).total_seconds() / 60)
+    except ValueError:
+        return priority
+    return priority + min(50, int(age_minutes // 10))
 
 
 def _loads(value: str | None) -> dict[str, Any]:

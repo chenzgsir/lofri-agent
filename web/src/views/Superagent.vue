@@ -523,6 +523,7 @@ function pretty(value: unknown) {
               { title: 'Candidate', key: 'id' },
               { title: 'State', key: 'state', width: 100 },
               { title: 'Priority', key: 'priority', width: 90 },
+              { title: 'Effective', key: 'effective_priority', width: 100 },
               { title: 'Strength', key: 'strength', width: 100 },
               { title: 'Trigger', key: 'trigger_id' },
               { title: 'Created', key: 'created_at', width: 180 },

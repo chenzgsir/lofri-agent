@@ -2,6 +2,26 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · P7.18 Candidate Aging
+
+**已完成**
+
+- effective_priority = priority + age aging（+50 上限）。
+- 队列按 effective_priority 排序；UI 显示 Effective。
+- 全量 **178 passed**；ruff/mypy 全绿；`pnpm build` 成功。
+- 详见 [docs/superagent-p7-18.md](./superagent-p7-18.md)。
+
+**未完成**
+
+- reply/attention、orchestrator_eval、aging 参数化。
+
+**下一步 P7.19**
+
+- reply / attention
+- orchestrator_eval
+
+---
+
 ## 2026-11-11 · P7.17 Source 自动优先级
 
 **已完成**

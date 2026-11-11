@@ -142,6 +142,29 @@ def test_candidate_priority_order(
     assert queued[0]["trigger_id"] == high_trigger
 
 
+def test_candidate_priority_ages(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    thread_id, low_trigger = _trigger(router, service, tmp_path)
+    high_trigger = router.service.ingest_trigger(
+        thread_id,
+        external_id="priority-aging",
+        kind="issues",
+        actor="alice",
+        payload={"title": "High", "body": "new urgent"},
+    )["trigger_id"]
+    router.enqueue_candidate(
+        low_trigger,
+        strength="explicit",
+        priority=0,
+        now="2020-01-01T00:00:00.000Z",
+    )
+    router.enqueue_candidate(high_trigger, strength="explicit", priority=9)
+    queued = [item for item in router.list_candidates() if item["state"] == "queued"]
+    assert queued[0]["trigger_id"] == low_trigger
+    assert queued[0]["effective_priority"] > 9
+
+
 def test_effect_runner_launches_assignment(
     router: RouterEngine, service: ThreadService, tmp_path: Path
 ) -> None:

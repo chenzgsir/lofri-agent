@@ -2,6 +2,26 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · P7.15 结构化审批详情
+
+**已完成**
+
+- 审批详情 modal：风险、命令 JSON、原因、破坏性勾选确认。
+- destructive 命令必须显式勾选后才可批准。
+- `pnpm build` 成功；后端 **176 passed**。
+- 详见 [docs/superagent-p7-15.md](./superagent-p7-15.md)。
+
+**未完成**
+
+- reply/attention、orchestrator_eval、队列优先级。
+
+**下一步 P7.16**
+
+- reply / attention
+- orchestrator_eval
+
+---
+
 ## 2026-11-11 · P7.14 Router SSE
 
 **已完成**

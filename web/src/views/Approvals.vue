@@ -2,10 +2,16 @@
 import { h, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import {
+  NAlert,
   NButton,
   NCard,
+  NCheckbox,
+  NCode,
   NDataTable,
+  NDescriptions,
+  NDescriptionsItem,
   NEmpty,
+  NModal,
   NSpace,
   NTag,
   useMessage,
@@ -16,6 +22,9 @@ const router = useRouter();
 const message = useMessage();
 const rows = ref<Approval[]>([]);
 const loading = ref(false);
+const selected = ref<Approval | null>(null);
+const showDetail = ref(false);
+const ackDestructive = ref(false);
 
 const columns = [
   {
@@ -79,6 +88,11 @@ const columns = [
         default: () => [
           h(
             NButton,
+            { size: "tiny", onClick: () => openDetail(row) },
+            { default: () => "查看" },
+          ),
+          h(
+            NButton,
             { size: "tiny", type: "primary", onClick: () => decide(row, "approve") },
             { default: () => "批准并继续" },
           ),
@@ -105,30 +119,38 @@ async function load() {
   }
 }
 
-async function decide(row: Approval, decision: "approve" | "reject") {
-  let ackDestructive = false;
+function openDetail(row: Approval) {
+  selected.value = row;
+  ackDestructive.value = false;
+  showDetail.value = true;
+}
+
+async function decide(
+  row: Approval | null,
+  decision: "approve" | "reject",
+  explicitAck = false,
+) {
+  if (!row) return;
+  let ack = explicitAck;
   if (decision === "approve" && row.risk_class === "destructive") {
     const command = String(row.request.args?.command ?? "");
-    if (
-      !window.confirm(
-        `这是破坏性命令，确认批准？\n\n${command}\n\n批准后它会在 Executor 中执行。`,
-      )
-    ) {
-      return;
+    if (!ack) {
+      if (
+        !window.confirm(
+          `这是破坏性命令，确认批准？\n\n${command}\n\n批准后它会在 Executor 中执行。`,
+        )
+      ) {
+        return;
+      }
+      ack = true;
     }
-    ackDestructive = true;
   }
   try {
-    const result = await api.decideApproval(
-      row.id,
-      decision,
-      undefined,
-      true,
-      ackDestructive,
-    );
+    const result = await api.decideApproval(row.id, decision, undefined, true, ack);
     message.success(
       decision === "approve" ? "已批准，Agent 继续执行" : "已拒绝，Agent 继续处理替代方案",
     );
+    showDetail.value = false;
     await load();
     if (result.thread_id) router.push(`/threads/${result.thread_id}`);
   } catch (err) {
@@ -160,5 +182,79 @@ async function decide(row: Approval, decision: "approve" | "reject") {
         :pagination="false"
       />
     </NCard>
+
+    <NModal
+      v-model:show="showDetail"
+      preset="card"
+      title="审批详情"
+      style="width: min(720px, 92vw)"
+    >
+      <template v-if="selected">
+        <NDescriptions :column="1" label-placement="left" bordered size="small">
+          <NDescriptionsItem label="审批 ID">
+            <span class="mono">{{ selected.id }}</span>
+          </NDescriptionsItem>
+          <NDescriptionsItem label="Thread">
+            <span class="mono">{{ selected.thread_title || selected.thread_id }}</span>
+          </NDescriptionsItem>
+          <NDescriptionsItem label="工具">
+            {{ selected.request.tool || "-" }}
+          </NDescriptionsItem>
+          <NDescriptionsItem label="风险">
+            <NTag
+              size="small"
+              :type="
+                selected.risk_class === 'destructive'
+                  ? 'error'
+                  : selected.risk_class === 'external'
+                    ? 'warning'
+                    : 'default'
+              "
+            >
+              {{ selected.risk_class || selected.request.risk || "-" }}
+            </NTag>
+          </NDescriptionsItem>
+          <NDescriptionsItem label="原因">
+            {{ selected.request.reason || "-" }}
+          </NDescriptionsItem>
+        </NDescriptions>
+
+        <div style="margin-top: 14px">
+          <div style="font-size: 12px; opacity: 0.65; margin-bottom: 6px">参数</div>
+          <NCode
+            :code="JSON.stringify(selected.request.args ?? {}, null, 2)"
+            language="json"
+            word-wrap
+            style="max-height: 260px; overflow: auto"
+          />
+        </div>
+
+        <NAlert
+          v-if="selected.risk_class === 'destructive'"
+          type="error"
+          title="破坏性命令"
+          style="margin-top: 14px"
+        >
+          该命令会删除或重置数据。必须勾选确认后才能批准。
+          <NCheckbox v-model:checked="ackDestructive" style="margin-top: 8px">
+            我确认这是有意执行的破坏性操作
+          </NCheckbox>
+        </NAlert>
+
+        <NSpace justify="end" style="margin-top: 16px">
+          <NButton @click="showDetail = false">关闭</NButton>
+          <NButton type="error" @click="decide(selected, 'reject')">拒绝</NButton>
+          <NButton
+            type="primary"
+            :disabled="
+              selected.risk_class === 'destructive' && !ackDestructive
+            "
+            @click="decide(selected, 'approve', ackDestructive)"
+          >
+            批准并继续
+          </NButton>
+        </NSpace>
+      </template>
+    </NModal>
   </div>
 </template>

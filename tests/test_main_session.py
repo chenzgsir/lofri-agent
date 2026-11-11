@@ -114,6 +114,68 @@ class _ScriptedRouterLLM:
         )
 
 
+class _NoteThenRouteLLM:
+    name = "fake"
+    model = "fake"
+
+    def __init__(self, candidate_id: str, ticket_id: str) -> None:
+        self.calls = 0
+        self.candidate_id = candidate_id
+        self.ticket_id = ticket_id
+
+    def chat(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
+        del messages, tools
+        self.calls += 1
+        if self.calls == 1:
+            return LLMResponse(
+                message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_note",
+                            "type": "function",
+                            "function": {
+                                "name": "note",
+                                "arguments": json.dumps(
+                                    {
+                                        "ticket_id": self.ticket_id,
+                                        "note": "keep the existing scope",
+                                    }
+                                ),
+                            },
+                        }
+                    ],
+                }
+            )
+        return LLMResponse(
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_route",
+                        "type": "function",
+                        "function": {
+                            "name": "route",
+                            "arguments": json.dumps(
+                                {
+                                    "decisions": [
+                                        {
+                                            "candidate_id": self.candidate_id,
+                                            "kind": "accept",
+                                            "reason": "explicit request",
+                                        }
+                                    ]
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+        )
+
+
 @pytest.fixture()
 def router(db: Database, service: ThreadService) -> RouterEngine:
     return RouterEngine(db, SuperagentService(db, service))
@@ -167,6 +229,42 @@ def test_main_session_reads_context_before_route(
         item["role"] == "tool"
         and (item.get("payload") or {}).get("tool") == "read"
         for item in messages
+    )
+
+
+def test_main_session_notes_ticket_before_route(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    service.ensure_project("demo", tmp_path / "workspace")
+    source_id = router.service.create_source("github", "note/repo")
+    policy = router.service.create_policy("observe", [])
+    router.service.set_source_policy(source_id, policy, allowed=["alice"])
+    thread_id = router.service.create_thread(source_id, "note/repo#1", "Note")
+    first = router.service.ingest_trigger(
+        thread_id,
+        external_id="note-1",
+        kind="issues",
+        actor="alice",
+        payload={"title": "Original", "body": "original work"},
+    )["trigger_id"]
+    ticket_id = router.service.evaluate(first)["ticket_id"]
+    second = router.service.ingest_trigger(
+        thread_id,
+        external_id="note-2",
+        kind="issue_comment",
+        actor="alice",
+        payload={"title": "Follow-up", "body": "add a note"},
+    )["trigger_id"]
+    candidate_id = router.enqueue_candidate(second, strength="explicit")["candidate_id"]
+    session = MainSession(
+        router.db, router, llm=_NoteThenRouteLLM(candidate_id, ticket_id)
+    )
+    session.run_once()
+    detail = router.service.ticket_detail(ticket_id)
+    assert any(
+        event["type"] == "ticket.note"
+        and (event.get("payload") or {}).get("note") == "keep the existing scope"
+        for event in detail["events"]
     )
 
 

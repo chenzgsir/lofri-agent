@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from lofri.errors import NotFoundError
 from lofri.llm.client import LLMClient
 from lofri.store import repo_router as repo
 from lofri.superagent.router import RouterEngine
@@ -46,6 +47,22 @@ READ_TOOL = {
                 "id": {"type": "string"},
             },
             "required": ["kind", "id"],
+        },
+    },
+}
+
+NOTE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "note",
+        "description": "Append a short routing note or explicit human constraint to a ticket.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ticket_id": {"type": "string"},
+                "note": {"type": "string", "maxLength": 500},
+            },
+            "required": ["ticket_id", "note"],
         },
     },
 }
@@ -155,7 +172,7 @@ class MainSession:
         ]
         for _ in range(4):
             try:
-                response = self.llm.chat(messages, [ROUTE_TOOL, READ_TOOL])
+                response = self.llm.chat(messages, [ROUTE_TOOL, READ_TOOL, NOTE_TOOL])
             except Exception:
                 return self.router.auto_route(str(candidate["id"]))
             message = dict(response.message)
@@ -199,6 +216,33 @@ class MainSession:
                         role="tool",
                         content=content,
                         payload={"tool": "read"},
+                    )
+                    continue
+                if name == "note":
+                    try:
+                        args = json.loads(function.get("arguments") or "{}")
+                        ticket = self.router.service.note_ticket(
+                            str(args.get("ticket_id") or ""),
+                            str(args.get("note") or ""),
+                            actor="router",
+                        )
+                        result = {"ok": True, "ticket_id": ticket["id"]}
+                    except (ValueError, TypeError, KeyError, NotFoundError) as exc:
+                        result = {"error": str(exc)}
+                    content = json.dumps(result, ensure_ascii=False, default=str)
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.get("id"),
+                            "content": content,
+                        }
+                    )
+                    repo.append_main_message(
+                        self.db.conn,
+                        session_id=str(session["id"]),
+                        role="tool",
+                        content=content,
+                        payload={"tool": "note"},
                     )
                     continue
                 if name != "route":

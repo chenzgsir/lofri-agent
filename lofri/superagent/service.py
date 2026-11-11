@@ -982,6 +982,23 @@ class SuperagentService:
                 )
         return recovered
 
+    def note_ticket(
+        self, ticket_id: str, note: str, *, actor: str = "router"
+    ) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            ticket = repo.get_ticket(conn, ticket_id)
+            if ticket is None:
+                raise NotFoundError(f"ticket not found: {ticket_id}")
+            repo.add_event(
+                conn,
+                ticket_id=ticket_id,
+                thread_id=None,
+                type="ticket.note",
+                actor=actor,
+                payload={"note": note},
+            )
+            return _row(repo.get_ticket(conn, ticket_id))
+
     def create_attention(self, ticket_id: str, question: str) -> dict[str, Any]:
         with self.db.transaction() as conn:
             attention_id = repo.create_attention(

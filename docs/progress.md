@@ -2,6 +2,27 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · P7.13 Main Session Note 工具
+
+**已完成**
+
+- `note_ticket` 事件 + Main Session `note` 工具。
+- 工具循环支持 read → note → route。
+- 全量 **175 passed**；ruff/mypy 全绿。
+- 详见 [docs/superagent-p7-13.md](./superagent-p7-13.md)。
+
+**未完成**
+
+- reply、orchestrator_eval、SSE、结构化审批。
+
+**下一步 P7.14**
+
+- reply / attention
+- orchestrator_eval
+- SSE Router tab
+
+---
+
 ## 2026-11-11 · P7.12 Main Session Read 工具
 
 **已完成**

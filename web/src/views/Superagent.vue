@@ -520,6 +520,7 @@ function pretty(value: unknown) {
             :columns="[
               { title: 'Candidate', key: 'id' },
               { title: 'State', key: 'state', width: 100 },
+              { title: 'Priority', key: 'priority', width: 90 },
               { title: 'Strength', key: 'strength', width: 100 },
               { title: 'Trigger', key: 'trigger_id' },
               { title: 'Created', key: 'created_at', width: 180 },

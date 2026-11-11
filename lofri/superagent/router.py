@@ -64,6 +64,7 @@ class RouterEngine:
         basis: dict[str, Any] | None = None,
         policy_version: int | None = None,
         eval_id: str | None = None,
+        priority: int = 0,
     ) -> dict[str, Any]:
         session = self.ensure_main_session()
         with self.db.transaction() as conn:
@@ -78,6 +79,7 @@ class RouterEngine:
                 strength=strength,
                 basis=basis,
                 policy_version=policy_version,
+                priority=priority,
             )
             if candidate_id is None:
                 existing = _candidate_by_trigger(conn, trigger_id)

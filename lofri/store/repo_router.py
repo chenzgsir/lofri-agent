@@ -102,6 +102,7 @@ def create_candidate(
     strength: str | None,
     basis: dict[str, Any] | None,
     policy_version: int | None,
+    priority: int = 0,
     now: str | None = None,
 ) -> str | None:
     candidate_id = new_id("cand")
@@ -109,8 +110,8 @@ def create_candidate(
         conn.execute(
             "INSERT INTO sa_candidates"
             " (id, session_id, trigger_id, thread_id, eval_id, strength,"
-            "  basis_json, state, policy_version, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+            "  basis_json, state, policy_version, priority, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
             (
                 candidate_id,
                 session_id,
@@ -120,6 +121,7 @@ def create_candidate(
                 strength,
                 _json(basis or {}),
                 policy_version,
+                priority,
                 now or utcnow_iso(),
             ),
         )
@@ -148,13 +150,16 @@ def list_candidates(
     if state:
         return list(
             conn.execute(
-                "SELECT * FROM sa_candidates WHERE state = ? ORDER BY created_at LIMIT ?",
+                "SELECT * FROM sa_candidates WHERE state = ?"
+                " ORDER BY priority DESC, created_at LIMIT ?",
                 (state, limit),
             ).fetchall()
         )
     return list(
         conn.execute(
-            "SELECT * FROM sa_candidates ORDER BY created_at LIMIT ?", (limit,)
+            "SELECT * FROM sa_candidates"
+            " ORDER BY priority DESC, created_at LIMIT ?",
+            (limit,),
         ).fetchall()
     )
 

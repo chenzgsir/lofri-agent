@@ -627,6 +627,7 @@ def create_app(
                 payload.trigger_id,
                 strength=payload.strength,
                 policy_version=payload.policy_version,
+                priority=payload.priority,
             )
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

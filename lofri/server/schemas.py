@@ -268,6 +268,7 @@ class SuperagentCandidateRequest(BaseModel):
     trigger_id: str = Field(min_length=1)
     strength: str | None = Field(default=None, pattern="^(explicit|inferred)$")
     policy_version: int | None = None
+    priority: int = Field(default=0, ge=0, le=100)
 
 
 class SuperagentRouteItem(BaseModel):

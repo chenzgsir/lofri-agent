@@ -26,11 +26,13 @@ class EffectRunner:
         *,
         launch: Callable[[str], Any] | None = None,
         deliver: Callable[[str, str], Any] | None = None,
+        can_launch: Callable[[], bool] | None = None,
     ) -> None:
         self.db = db
         self.router = router
         self.launch = launch
         self.deliver = deliver
+        self.can_launch = can_launch
 
     def run_due(self, *, limit: int = 50) -> list[dict[str, Any]]:
         effects = self.router.due_effects(limit=limit)
@@ -44,6 +46,16 @@ class EffectRunner:
                     thread_id = str(payload.get("executor_thread_id") or "")
                     if not thread_id or self.launch is None:
                         raise RuntimeError("launch handler or executor thread missing")
+                    if self.can_launch is not None and not self.can_launch():
+                        results.append(
+                            {
+                                "effect_id": effect_id,
+                                "kind": kind,
+                                "ok": True,
+                                "deferred": True,
+                            }
+                        )
+                        continue
                     self.launch(thread_id)
                 elif kind == "delivery":
                     ticket_id = str(payload.get("ticket_id") or "")

@@ -145,6 +145,25 @@ def test_effect_runner_launches_assignment(
     )
 
 
+def test_effect_runner_defers_launch_when_slots_full(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    _thread_id, trigger_id = _trigger(router, service, tmp_path)
+    ticket_id = router.service.evaluate(trigger_id)["ticket_id"]
+    router.service.assign_ticket(ticket_id, project_name="demo")
+    launched: list[str] = []
+    runner = EffectRunner(
+        router.db,
+        router,
+        launch=lambda thread_id: launched.append(thread_id),
+        can_launch=lambda: False,
+    )
+    results = runner.run_due()
+    assert results and results[0]["deferred"] is True
+    assert launched == []
+    assert any(item["kind"] == "launch" for item in router.due_effects())
+
+
 def test_effect_runner_delivers_input(
     router: RouterEngine, service: ThreadService, tmp_path: Path
 ) -> None:

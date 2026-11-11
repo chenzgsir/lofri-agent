@@ -2,6 +2,29 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-10 · P7.7 Worker Slot 并发控制
+
+**已完成**
+
+- `superagent_max_parallel` 设置（默认 2）。
+- `RunManager.active_count()`。
+- EffectRunner launch 在 slot 满时 defer，effect 留 pending 等下一轮。
+- 全量 **165 passed**；ruff/mypy 全绿。
+- 详见 [docs/superagent-p7-7.md](./superagent-p7-7.md)。
+
+**未完成**
+
+- 运行中 input steer、完整 Main Session 工具集、SSE、approval 收紧、按 Project 并发。
+
+**下一步 P7.8**
+
+- Project 级并发与队列
+- Worker steer
+- Main Session eval/read/reply
+- SSE
+
+---
+
 ## 2026-11-10 · P7.6 Relay 与 Router 自动刷新
 
 **已完成**

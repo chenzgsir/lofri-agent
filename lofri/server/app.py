@@ -558,6 +558,10 @@ def create_app(
             _router(),
             launch=launch,
             deliver=_deliver_input,
+            can_launch=lambda: (
+                run_manager.active_count()
+                < resolved_settings.superagent_max_parallel
+            ),
         )
 
     @api.post("/superagent/passes")

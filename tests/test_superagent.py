@@ -98,6 +98,46 @@ def test_trigger_to_ticket_to_assignment_and_ready(
     assert len(detail["reports"]) == 2
 
 
+def test_reply_ticket_uses_source_channel(
+    sa: SuperagentService,
+    service: ThreadService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_id = sa.create_source(
+        "github",
+        "owner/reply",
+        {"repo": "owner/reply", "channel_dry_run": True},
+    )
+    thread_id = sa.create_thread(source_id, "owner/reply#7", "Reply #7")
+    trigger_id = sa.ingest_trigger(
+        thread_id,
+        external_id="reply-1",
+        kind="issues",
+        actor="alice",
+        payload={
+            "title": "Reply",
+            "repo": "owner/reply",
+            "number": 7,
+            "body": "please reply",
+        },
+    )["trigger_id"]
+    ticket_id = sa.evaluate(trigger_id)["ticket_id"]
+    calls: list[dict] = []
+
+    def fake_comment(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "dry_run": True}
+
+    monkeypatch.setattr("lofri.superagent.service.add_issue_comment", fake_comment)
+    outbound = sa.reply_ticket(ticket_id, "Router result")
+    assert outbound["status"] == "dry_run"
+    assert calls and calls[0]["repo"] == "owner/reply"
+    assert calls[0]["issue_number"] == 7
+    assert calls[0]["dry_run"] is True
+    assert sa.list_outbound(ticket_id)[0]["id"] == outbound["id"]
+
+
 def test_trigger_ingest_is_idempotent(
     sa: SuperagentService, service: ThreadService, tmp_path: Path
 ) -> None:

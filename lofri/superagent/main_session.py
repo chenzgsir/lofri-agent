@@ -25,7 +25,8 @@ ROUTER_SYSTEM = (
     "You are the Main Session (Router) of a ticket system. Decide queued "
     "candidates only. Use route with one item per candidate and kind "
     "accept, attach, stop or ignore. Use read to inspect a ticket, thread or "
-    "candidate when context is missing. Accept explicit requests as new tickets; "
+    "candidate when context is missing. Use note for routing constraints and "
+    "reply only when a human-facing update is required. Accept explicit requests as new tickets; "
     "do not invent implementation plans or requirements. Ignore discussion "
     "that asks for no work. An inferred candidate must not be accepted here; "
     "it is assessed by Eval. Keep replies short. If no candidate needs a "
@@ -63,6 +64,22 @@ NOTE_TOOL = {
                 "note": {"type": "string", "maxLength": 500},
             },
             "required": ["ticket_id", "note"],
+        },
+    },
+}
+
+REPLY_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "reply",
+        "description": "Reply through the ticket's Source channel; dry-run by default.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ticket_id": {"type": "string"},
+                "body": {"type": "string", "maxLength": 2000},
+            },
+            "required": ["ticket_id", "body"],
         },
     },
 }
@@ -172,7 +189,9 @@ class MainSession:
         ]
         for _ in range(4):
             try:
-                response = self.llm.chat(messages, [ROUTE_TOOL, READ_TOOL, NOTE_TOOL])
+                response = self.llm.chat(
+                    messages, [ROUTE_TOOL, READ_TOOL, NOTE_TOOL, REPLY_TOOL]
+                )
             except Exception:
                 return self.router.auto_route(str(candidate["id"]))
             message = dict(response.message)
@@ -243,6 +262,37 @@ class MainSession:
                         role="tool",
                         content=content,
                         payload={"tool": "note"},
+                    )
+                    continue
+                if name == "reply":
+                    try:
+                        args = json.loads(function.get("arguments") or "{}")
+                        outbound = self.router.service.reply_ticket(
+                            str(args.get("ticket_id") or ""),
+                            str(args.get("body") or ""),
+                            actor="router",
+                        )
+                        result = {
+                            "ok": True,
+                            "outbound_id": outbound["id"],
+                            "status": outbound["status"],
+                        }
+                    except (ValueError, TypeError, KeyError, NotFoundError) as exc:
+                        result = {"error": str(exc)}
+                    content = json.dumps(result, ensure_ascii=False, default=str)
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.get("id"),
+                            "content": content,
+                        }
+                    )
+                    repo.append_main_message(
+                        self.db.conn,
+                        session_id=str(session["id"]),
+                        role="tool",
+                        content=content,
+                        payload={"tool": "reply"},
                     )
                     continue
                 if name != "route":

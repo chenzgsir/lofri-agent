@@ -13,6 +13,7 @@ import json
 from typing import Any
 
 from lofri.errors import ConflictError, NotFoundError
+from lofri.github import GitHubError, add_issue_comment
 from lofri.service.thread_service import ThreadService
 from lofri.store import repo_router
 from lofri.store import repo_superagent as repo
@@ -998,6 +999,83 @@ class SuperagentService:
                 payload={"note": note},
             )
             return _row(repo.get_ticket(conn, ticket_id))
+
+    def reply_ticket(
+        self, ticket_id: str, body: str, *, actor: str = "router"
+    ) -> dict[str, Any]:
+        """Post a reply through the ticket's Source channel (dry-run by default)."""
+        with self.db.transaction() as conn:
+            ticket = repo.get_ticket(conn, ticket_id)
+            if ticket is None:
+                raise NotFoundError(f"ticket not found: {ticket_id}")
+            origin = (
+                repo.get_trigger(conn, str(ticket["origin_trigger_id"]))
+                if ticket["origin_trigger_id"]
+                else None
+            )
+            if origin is None:
+                raise ValueError("ticket has no origin trigger")
+            payload = _loads(origin["payload_json"])
+            repo_name = str(payload.get("repo") or "")
+            number = payload.get("number")
+            if not repo_name or not isinstance(number, int):
+                raise ValueError("origin trigger has no GitHub repo/number")
+            source = repo.get_source(conn, str(ticket["source_id"]))
+            config = _loads(source["config_json"]) if source is not None else {}
+        dry_run = bool(config.get("channel_dry_run", True))
+        try:
+            result = add_issue_comment(
+                repo=repo_name, issue_number=number, body=body, dry_run=dry_run
+            )
+        except GitHubError as exc:
+            with self.db.transaction() as conn:
+                repo.create_outbound_message(
+                    conn,
+                    ticket_id=ticket_id,
+                    payload={"body": body, "kind": "router_reply", "error": str(exc)},
+                    status="failed",
+                )
+                repo.add_event(
+                    conn,
+                    ticket_id=ticket_id,
+                    thread_id=None,
+                    type="reply.failed",
+                    actor=actor,
+                    payload={"error": str(exc)},
+                )
+            raise
+        with self.db.transaction() as conn:
+            outbound_id = repo.create_outbound_message(
+                conn,
+                ticket_id=ticket_id,
+                payload={
+                    "body": body,
+                    "kind": "router_reply",
+                    "repo": repo_name,
+                    "number": number,
+                    "result": result,
+                },
+                status="dry_run" if dry_run else "sent",
+            )
+            repo.add_event(
+                conn,
+                ticket_id=ticket_id,
+                thread_id=None,
+                type="reply.sent",
+                actor=actor,
+                payload={"outbound_id": outbound_id, "dry_run": dry_run},
+            )
+            return _row(repo.get_outbound_message(conn, outbound_id))
+
+    def list_outbound(
+        self, ticket_id: str | None = None, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        return [
+            _row(row)
+            for row in repo.list_outbound_messages(
+                self.db.conn, ticket_id=ticket_id, limit=limit
+            )
+        ]
 
     def create_attention(self, ticket_id: str, question: str) -> dict[str, Any]:
         with self.db.transaction() as conn:

@@ -676,6 +676,62 @@ def answer_attention(
     return cursor.rowcount == 1
 
 
+def create_outbound_message(
+    conn: sqlite3.Connection,
+    *,
+    ticket_id: str,
+    payload: dict[str, Any] | None = None,
+    channel_id: str | None = None,
+    status: str = "pending",
+    now: str | None = None,
+) -> str:
+    message_id = new_id("out")
+    conn.execute(
+        "INSERT INTO sa_outbound_messages"
+        " (id, ticket_id, channel_id, payload_json, status, attempts, created_at, sent_at)"
+        " VALUES (?, ?, ?, ?, ?, 0, ?, NULL)",
+        (
+            message_id,
+            ticket_id,
+            channel_id,
+            json.dumps(payload or {}, ensure_ascii=False),
+            status,
+            now or utcnow_iso(),
+        ),
+    )
+    return message_id
+
+
+def get_outbound_message(
+    conn: sqlite3.Connection, message_id: str
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sa_outbound_messages WHERE id = ?", (message_id,)
+    ).fetchone()
+
+
+def list_outbound_messages(
+    conn: sqlite3.Connection,
+    *,
+    ticket_id: str | None = None,
+    limit: int = 100,
+) -> list[sqlite3.Row]:
+    if ticket_id is None:
+        return list(
+            conn.execute(
+                "SELECT * FROM sa_outbound_messages ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        )
+    return list(
+        conn.execute(
+            "SELECT * FROM sa_outbound_messages WHERE ticket_id = ?"
+            " ORDER BY created_at DESC LIMIT ?",
+            (ticket_id, limit),
+        ).fetchall()
+    )
+
+
 def add_event(
     conn: sqlite3.Connection,
     *,

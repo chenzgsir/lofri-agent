@@ -2,6 +2,26 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · P7.19 Main Session Reply
+
+**已完成**
+
+- `reply_ticket`：GitHub Channel（默认 dry-run）+ outbound message + 事件。
+- Main Session `reply` 工具。
+- 全量 **179 passed**；ruff/mypy 全绿。
+- 详见 [docs/superagent-p7-19.md](./superagent-p7-19.md)。
+
+**未完成**
+
+- 真实 IM/Feishu Channel、Attention reply routing、orchestrator_eval。
+
+**下一步 P7.20**
+
+- Attention reply routing
+- orchestrator_eval
+
+---
+
 ## 2026-11-11 · P7.18 Candidate Aging
 
 **已完成**

@@ -2,6 +2,27 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · P7.12 Main Session Read 工具
+
+**已完成**
+
+- Main Session `read`：ticket / thread / candidate。
+- 最多 4 轮工具循环；结果截断；失败回传 error。
+- 全量 **174 passed**；ruff/mypy 全绿。
+- 详见 [docs/superagent-p7-12.md](./superagent-p7-12.md)。
+
+**未完成**
+
+- reply/eval 工具、SSE、结构化审批、队列优先级。
+
+**下一步 P7.13**
+
+- reply / ticket note
+- orchestrator_eval
+- SSE Router tab
+
+---
+
 ## 2026-11-11 · P7.11 Steer 端到端验证
 
 **已完成**

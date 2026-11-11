@@ -22,13 +22,33 @@ from lofri.superagent.router import RouterEngine
 
 ROUTER_SYSTEM = (
     "You are the Main Session (Router) of a ticket system. Decide queued "
-    "candidates only. Use the route tool with one item per candidate and kind "
-    "accept, attach, stop or ignore. Accept explicit requests as new tickets; "
+    "candidates only. Use route with one item per candidate and kind "
+    "accept, attach, stop or ignore. Use read to inspect a ticket, thread or "
+    "candidate when context is missing. Accept explicit requests as new tickets; "
     "do not invent implementation plans or requirements. Ignore discussion "
     "that asks for no work. An inferred candidate must not be accepted here; "
     "it is assessed by Eval. Keep replies short. If no candidate needs a "
     "decision, answer DONE."
 )
+
+READ_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "read",
+        "description": "Read one ticket, thread or candidate resource.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["ticket", "thread", "candidate"],
+                },
+                "id": {"type": "string"},
+            },
+            "required": ["kind", "id"],
+        },
+    },
+}
 
 ROUTE_TOOL = {
     "type": "function",
@@ -133,9 +153,9 @@ class MainSession:
             {"role": "system", "content": ROUTER_SYSTEM},
             {"role": "user", "content": card_text},
         ]
-        for _ in range(3):
+        for _ in range(4):
             try:
-                response = self.llm.chat(messages, [ROUTE_TOOL])
+                response = self.llm.chat(messages, [ROUTE_TOOL, READ_TOOL])
             except Exception:
                 return self.router.auto_route(str(candidate["id"]))
             message = dict(response.message)
@@ -154,7 +174,34 @@ class MainSession:
                 break
             for call in calls:
                 function = call.get("function") or {}
-                if function.get("name") != "route":
+                name = function.get("name")
+                if name == "read":
+                    try:
+                        args = json.loads(function.get("arguments") or "{}")
+                        resource = self._read_resource(
+                            str(args.get("kind") or ""),
+                            str(args.get("id") or ""),
+                        )
+                    except (ValueError, TypeError, KeyError) as exc:
+                        resource = {"error": str(exc)}
+                    content = json.dumps(
+                        resource, ensure_ascii=False, default=str
+                    )[:6000]
+                    tool_message = {
+                        "role": "tool",
+                        "tool_call_id": call.get("id"),
+                        "content": content,
+                    }
+                    messages.append(tool_message)
+                    repo.append_main_message(
+                        self.db.conn,
+                        session_id=str(session["id"]),
+                        role="tool",
+                        content=content,
+                        payload={"tool": "read"},
+                    )
+                    continue
+                if name != "route":
                     continue
                 try:
                     args = json.loads(function.get("arguments") or "{}")
@@ -181,3 +228,16 @@ class MainSession:
                 except (ValueError, TypeError, KeyError):
                     continue
         return self.router.auto_route(str(candidate["id"]))
+
+    def _read_resource(self, kind: str, resource_id: str) -> Any:
+        if not resource_id:
+            raise ValueError("read requires id")
+        if kind == "ticket":
+            return self.router.service.ticket_detail(resource_id)
+        if kind == "candidate":
+            return self.router.candidate_card(resource_id)
+        if kind == "thread":
+            thread = self.router.service.get_thread(resource_id)
+            messages = self.router.service.threads.list_messages(resource_id)
+            return {"thread": thread, "messages": messages[-40:]}
+        raise ValueError(f"unsupported read kind: {kind}")

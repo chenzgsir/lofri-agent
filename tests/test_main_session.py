@@ -50,6 +50,70 @@ class _FakeRouterLLM:
         )
 
 
+class _ScriptedRouterLLM:
+    name = "fake"
+    model = "fake"
+
+    def __init__(self, candidate_id: str, first_kind: str = "candidate") -> None:
+        self.calls = 0
+        self.candidate_id = candidate_id
+        self.first_kind = first_kind
+
+    def chat(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
+        del messages, tools
+        self.calls += 1
+        if self.calls == 1:
+            return LLMResponse(
+                message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_read",
+                            "type": "function",
+                            "function": {
+                                "name": "read",
+                                "arguments": json.dumps(
+                                    {
+                                        "kind": self.first_kind,
+                                        "id": self.candidate_id
+                                        if self.first_kind == "candidate"
+                                        else "tkt_missing",
+                                    }
+                                ),
+                            },
+                        }
+                    ],
+                }
+            )
+        return LLMResponse(
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_route",
+                        "type": "function",
+                        "function": {
+                            "name": "route",
+                            "arguments": json.dumps(
+                                {
+                                    "decisions": [
+                                        {
+                                            "candidate_id": self.candidate_id,
+                                            "kind": "accept",
+                                            "reason": "explicit request",
+                                        }
+                                    ]
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+        )
+
+
 @pytest.fixture()
 def router(db: Database, service: ThreadService) -> RouterEngine:
     return RouterEngine(db, SuperagentService(db, service))
@@ -88,6 +152,22 @@ def test_main_session_routes_explicit_candidate(
     messages = router.main_session()["messages"]
     assert any(item["role"] == "assistant" for item in messages)
     assert any(item["role"] == "tool" for item in messages)
+
+
+def test_main_session_reads_context_before_route(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    candidate_id = _candidate(router, service, tmp_path)
+    llm = _ScriptedRouterLLM(candidate_id)
+    session = MainSession(router.db, router, llm=llm)
+    results = session.run_once()
+    assert results and results[0]["kind"] == "accept"
+    messages = router.main_session()["messages"]
+    assert any(
+        item["role"] == "tool"
+        and (item.get("payload") or {}).get("tool") == "read"
+        for item in messages
+    )
 
 
 def test_main_session_falls_back_without_llm(

@@ -46,6 +46,7 @@ class RunManager:
         self.llm_factory = llm_factory
         self._lock = threading.Lock()
         self._runs: dict[str, RunRecord] = {}
+        self._supervisors: dict[str, WorkerSupervisor] = {}
 
     def get(self, thread_id: str) -> RunRecord | None:
         return self._runs.get(thread_id)
@@ -61,6 +62,20 @@ class RunManager:
                 for thread_id, record in self._runs.items()
                 if record.state == "running"
             ]
+
+    def steer(self, thread_id: str, content: str) -> bool:
+        """Inject a message into a running Executor; False when it is not live."""
+        if not content:
+            return False
+        with self._lock:
+            supervisor = self._supervisors.get(thread_id)
+        if supervisor is None:
+            return False
+        try:
+            supervisor.steer(content)
+        except LofriError:
+            return False
+        return True
 
     def start(self, thread_id: str, request: RunRequest) -> RunRecord:
         thread = self.service.get_thread(thread_id)
@@ -116,6 +131,8 @@ class RunManager:
                 llm=llm,
                 settings=self.settings,
             )
+            with self._lock:
+                self._supervisors[record.thread_id] = supervisor
             status = supervisor.run()
             record.state = "waiting_approval" if status == "WAITING_APPROVAL" else "completed"
         except LofriError as exc:
@@ -126,6 +143,8 @@ class RunManager:
             record.error = f"{type(exc).__name__}: {exc}"
         finally:
             record.finished_at = utcnow_iso()
+            with self._lock:
+                self._supervisors.pop(record.thread_id, None)
             self._report_superagent(record)
 
     def _report_superagent(self, record: RunRecord) -> None:

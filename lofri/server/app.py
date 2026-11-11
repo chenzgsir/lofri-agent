@@ -546,10 +546,13 @@ def create_app(
             trigger = _superagent().get_trigger(str(trigger_id))
             payload = trigger.get("payload") or {}
             content = str(payload.get("body") or payload.get("title") or content)
+        message = f"[Superagent input {input_id}]\n{content}"
+        if run_manager.steer(str(assignment["executor_thread_id"]), message):
+            return
         thread_service.append_message(
             str(assignment["executor_thread_id"]),
             role="user",
-            content=f"[Superagent input {input_id}]\n{content}",
+            content=message,
         )
 
     def _effect_runner() -> EffectRunner:

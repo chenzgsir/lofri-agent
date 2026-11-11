@@ -32,9 +32,14 @@ class ChildSession:
         self.stdin = stdin
         self.stdout = stdout
         self._next_id = 0
+        self._steers: list[str] = []
 
     def _send(self, message: dict[str, Any]) -> None:
         send(self.stdout, message)
+
+    def take_steers(self) -> list[str]:
+        steers, self._steers = self._steers, []
+        return steers
 
     def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         self._next_id += 1
@@ -48,12 +53,18 @@ class ChildSession:
             if kind == "ping":
                 self._send({"t": "pong", "ts": message.get("ts")})
                 continue
+            if kind == "steer":
+                content = message.get("content")
+                if content is not None:
+                    self._steers.append(str(content))
+                continue
             if kind == "res" and message.get("id") == request_id:
                 if not message.get("ok"):
                     raise RuntimeError(f"RPC {method} failed: {message.get('error')}")
                 result = message.get("result")
                 return result if isinstance(result, dict) else {}
             # Ignore unrelated frames (forward-compatible).
+
 
     def say(self, message: dict[str, Any]) -> None:
         self._send(message)
@@ -123,6 +134,12 @@ def _finish(session: ChildSession, summary: str) -> int:
     return EXIT_OK
 
 
+def _drain_steers(session: ChildSession, messages: list[dict[str, Any]]) -> None:
+    for content in session.take_steers():
+        session.call("message.append", {"role": "user", "content": content})
+        messages.append({"role": "user", "content": content})
+
+
 def run_agent(session: ChildSession, args: argparse.Namespace) -> int:
     boot = session.call("bootstrap")
     messages: list[dict[str, Any]] = list(boot.get("messages") or [])
@@ -130,6 +147,7 @@ def run_agent(session: ChildSession, args: argparse.Namespace) -> int:
     step_no = int(boot.get("start_step", 1)) - 1
 
     while step_no < max_steps:
+        _drain_steers(session, messages)
         pending = _pending_tool_calls(messages)
         if pending:
             for call in pending:

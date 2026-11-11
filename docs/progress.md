@@ -2,6 +2,28 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · P7.10 Worker Input Steer
+
+**已完成**
+
+- `WorkerSupervisor.steer` + `ChildSession` steer 帧收集。
+- worker 在 step 边界通过 `message.append` 持久化 steer。
+- `RunManager.steer` 仅 live run 可用；delivery 优先 steer，空闲回退追加。
+- 全量 **172 passed**；ruff/mypy 全绿。
+- 详见 [docs/superagent-p7-10.md](./superagent-p7-10.md)。
+
+**未完成**
+
+- 慢任务端到端 steer 验证、Main Session 工具集、SSE、审批结构化表单。
+
+**下一步 P7.11**
+
+- Main Session eval/read/reply
+- SSE Router tab
+- 慢任务 steer 端到端测试
+
+---
+
 ## 2026-11-11 · P7.9 Approval 安全策略
 
 **已完成**

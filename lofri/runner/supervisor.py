@@ -101,6 +101,7 @@ class WorkerSupervisor:
 
         self._proc: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str | None] = queue.Queue()
+        self._send_lock = threading.Lock()
         self._stderr: deque[str] = deque(maxlen=100)
         self._last_activity = 0.0
         self._last_ping = 0.0
@@ -510,6 +511,13 @@ class WorkerSupervisor:
                 },
             )
             return {"result": result, "message": message}
+        if method == "message.append":
+            message = self.service.append_message(
+                self.thread_id,
+                role=str(params.get("role", "user")),
+                content=str(params.get("content", "")),
+            )
+            return {"message": message}
         if method == "thread.complete":
             status = self.service.complete(
                 self.thread_id, actor="worker", summary=str(params.get("summary", ""))
@@ -539,11 +547,18 @@ class WorkerSupervisor:
 
     def _send(self, message: dict[str, Any]) -> None:
         assert self._proc is not None and self._proc.stdin is not None
-        try:
-            self._proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
-            self._proc.stdin.flush()
-        except (BrokenPipeError, OSError) as exc:
-            raise WorkerError(f"failed to send to worker: {exc}") from exc
+        with self._send_lock:
+            try:
+                self._proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+                self._proc.stdin.flush()
+            except (BrokenPipeError, OSError) as exc:
+                raise WorkerError(f"failed to send to worker: {exc}") from exc
+
+    def steer(self, content: str) -> None:
+        """Inject a user message into the running worker's next step."""
+        if not content:
+            return
+        self._send({"t": "steer", "content": content})
 
     def _heartbeat(self, now: float) -> None:
         if now - self._last_ping < self.heartbeat_s:

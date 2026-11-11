@@ -168,7 +168,15 @@ def handle_github_event(
             service.resume_ticket(ticket_id, actor=actor)
     else:
         router = RouterEngine(service.db, service)
-        candidate = router.enqueue_candidate(trigger_id, strength="explicit")
+        try:
+            candidate_priority = max(
+                0, min(100, int(config.get("candidate_priority") or 0))
+            )
+        except (TypeError, ValueError):
+            candidate_priority = 0
+        candidate = router.enqueue_candidate(
+            trigger_id, strength="explicit", priority=candidate_priority
+        )
         if main_session is not None:
             routed = main_session.decide_candidate(str(candidate["candidate_id"]))
         else:

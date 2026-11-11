@@ -2,6 +2,26 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · P7.17 Source 自动优先级
+
+**已完成**
+
+- Source config `candidate_priority` → webhook candidate priority。
+- UI 新建 Source 支持 priority。
+- 全量 **177 passed**；ruff/mypy 全绿；`pnpm build` 成功。
+- 详见 [docs/superagent-p7-17.md](./superagent-p7-17.md)。
+
+**未完成**
+
+- reply/attention、orchestrator_eval、低优先级 aging。
+
+**下一步 P7.18**
+
+- reply / attention
+- orchestrator_eval
+
+---
+
 ## 2026-11-11 · P7.16 Candidate 优先级
 
 **已完成**

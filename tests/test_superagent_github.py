@@ -27,6 +27,7 @@ def _source(sa: SuperagentService, service: ThreadService, tmp_path: Path) -> st
             "project": "demo",
             "channel_dry_run": True,
             "reply": True,
+            "candidate_priority": 7,
         },
     )
     policy = sa.create_policy("observe", [])
@@ -73,6 +74,7 @@ def test_issue_webhook_creates_ticket_assignment_and_reply(
     router = RouterEngine(service.db, sa)
     decisions = router.list_route_decisions()
     assert decisions and decisions[0]["kind"] == "accept"
+    assert router.list_candidates()[0]["priority"] == 7
     assert router.main_session()["session"]["id"]
 
 

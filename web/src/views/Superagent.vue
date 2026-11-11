@@ -57,6 +57,7 @@ const sourceForm = ref({
   worktreeRoot: "",
   allowed: "alice",
   unlistedInferred: true,
+  priority: "0",
 });
 const policyMode = ref("observe");
 const policyRules = ref("[]");
@@ -320,6 +321,7 @@ async function createSource() {
     if (sourceForm.value.worktreeRoot.trim()) {
       config.worktree_root = sourceForm.value.worktreeRoot.trim();
     }
+    config.candidate_priority = Number(sourceForm.value.priority || 0);
     await api.createSuperagentSource({
       kind: "github",
       name: sourceForm.value.name.trim(),
@@ -648,6 +650,9 @@ function pretty(value: unknown) {
         </NFormItem>
         <NFormItem label="Worktree root（可选）">
           <NInput v-model:value="sourceForm.worktreeRoot" placeholder="E:\\work\\trees" />
+        </NFormItem>
+        <NFormItem label="Candidate priority（0–100）">
+          <NInput v-model:value="sourceForm.priority" placeholder="0" />
         </NFormItem>
         <NFormItem label="Allowlist（逗号分隔）">
           <NInput v-model:value="sourceForm.allowed" placeholder="alice, bob" />

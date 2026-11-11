@@ -2,6 +2,29 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · 产品验证（模拟用户）
+
+**已完成**
+
+- 质量门 179 tests / ruff / mypy / selfcheck / UI build 全绿。
+- CLI demo 崩溃恢复、Web Thread 运行、Superagent webhook 全链路通过。
+- Router SSE、幂等 webhook、错误签名 401、audit/backup/sandbox 验证。
+- 详见 [docs/product-validation.md](./product-validation.md)。
+
+**发现**
+
+- P2：Worker 额外写根目录 `validation-smoke.md`。
+- P3：只读 shell 审批 3 次；SSE 全量快照。
+- 旧验收文档已更新为 schema v6 / 179 tests。
+
+**下一步**
+
+- 产物完整性校验 / 更严格 worker 指令
+- read-only shell 分类
+- SSE 增量
+
+---
+
 ## 2026-11-11 · P7.19 Main Session Reply
 
 **已完成**

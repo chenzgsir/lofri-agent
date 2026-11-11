@@ -24,12 +24,16 @@
 - `tests/test_steer.py`：
   - ChildSession 在响应前收集 steer 帧
   - 无 live run 时 `RunManager.steer` 返回 False
-- 全量 **172 passed**；ruff/mypy 全绿。
+- `tests/test_steer_e2e.py`：
+  - 12-step fake worker、每步 sleep
+  - 运行中调用 `supervisor.steer`
+  - Thread 中出现 `role=user` 的 steer message
+- 全量 **173 passed**；ruff/mypy 全绿。
 
 ## 仍未完成
 
-1. 端到端运行中 steer 的实际模型可见性测试（需要慢脚本/长任务）。
-2. Main Session 完整工具集（eval/read/reply）。
-3. Router tab SSE。
-4. Approval 结构化表单。
-5. 队列优先级。
+1. Main Session 完整工具集（eval/read/reply）。
+2. Router tab SSE。
+3. Approval 结构化表单。
+4. 队列优先级。
+5. Steer 只支持文本 user message，不支持取消/中断工具调用。

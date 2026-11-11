@@ -2,6 +2,26 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · P7.11 Steer 端到端验证
+
+**已完成**
+
+- `test_steer_e2e`：12-step fake worker 运行中 steer，Thread 出现 user message。
+- fake worker 也支持 step 边界 drain。
+- 全量 **173 passed**；ruff/mypy 全绿。
+
+**未完成**
+
+- Main Session 工具集、SSE、结构化审批、队列优先级。
+
+**下一步 P7.12**
+
+- Main Session eval/read/reply
+- SSE Router tab
+- 结构化审批
+
+---
+
 ## 2026-11-11 · P7.10 Worker Input Steer
 
 **已完成**

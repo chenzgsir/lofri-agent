@@ -193,8 +193,10 @@ def run_fake(session: ChildSession, args: argparse.Namespace) -> int:
     boot = session.call("bootstrap")
     start_step = int(boot.get("start_step", 1))
     total_steps = int(boot.get("total_steps", 3))
+    messages: list[dict[str, Any]] = list(boot.get("messages") or [])
 
     for step_no in range(start_step, total_steps + 1):
+        _drain_steers(session, messages)
         phase = "tool" if step_no == 2 else "llm"
         begin = session.call("step.begin", {"step_no": step_no, "phase": phase})
         _interrupt_if_requested(args, step_no)

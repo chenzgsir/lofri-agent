@@ -325,6 +325,46 @@ def test_github_webhook(
     assert missing.status_code == 503
 
 
+def test_approval_destructive_requires_ack(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    thread_id = _create_thread(client)
+    assert service.claim(thread_id, "test-owner")
+    step_id, _attempt = service.begin_step(thread_id, 1, phase="tool")
+    decision = service.evaluate_tool(
+        thread_id, "shell_exec", {"command": "rm -rf build"}
+    )
+    approval_id = service.park_tool_call(
+        thread_id,
+        step_id,
+        "shell_exec",
+        {"command": "rm -rf build"},
+        "call_destructive",
+        decision,
+    )
+    pending = client.get("/api/v1/approvals").json()
+    assert pending[0]["risk_class"] == "destructive"
+
+    refused = client.post(
+        f"/api/v1/approvals/{approval_id}/decide",
+        json={"decision": "approve", "auto_run": False},
+    )
+    assert refused.status_code == 409, refused.text
+
+    accepted = client.post(
+        f"/api/v1/approvals/{approval_id}/decide",
+        json={
+            "decision": "approve",
+            "auto_run": False,
+            "ack_destructive": True,
+        },
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["decision"] == "approve"
+
+
 def test_superagent_issue_webhook(
     api: tuple[TestClient, Settings, ThreadService],
     tmp_path: Path,

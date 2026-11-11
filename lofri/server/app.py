@@ -65,6 +65,7 @@ from lofri.server.schemas import (
     ThreadSummary,
     UseLlmRequest,
 )
+from lofri.service.command_risk import classify_command
 from lofri.service.state_machine import TERMINAL, ThreadStatus
 from lofri.service.thread_service import ThreadService, service_for
 from lofri.store.migrate import current_version
@@ -171,6 +172,10 @@ def _approval_out(row: Any, service: ThreadService) -> ApprovalOut:
     except json.JSONDecodeError:
         request = {}
     thread = service.get_thread(str(row["thread_id"]))
+    risk_class = "unknown"
+    if request.get("tool") == "shell_exec":
+        command = str((request.get("args") or {}).get("command") or "")
+        risk_class = classify_command(command)
     return ApprovalOut(
         id=str(row["id"]),
         thread_id=str(row["thread_id"]),
@@ -178,6 +183,7 @@ def _approval_out(row: Any, service: ThreadService) -> ApprovalOut:
         tool_call_id=row["tool_call_id"],
         kind=str(row["kind"]),
         request=request,
+        risk_class=risk_class,
         status=str(row["status"]),
         created_at=str(row["created_at"]),
         decided_by=row["decided_by"],
@@ -1058,6 +1064,22 @@ def create_app(
     def decide_approval(
         approval_id: str, payload: DecideApprovalRequest
     ) -> DecideApprovalResponse:
+        if payload.decision == "approve":
+            approval = thread_service.get_approval(approval_id)
+            if approval is not None:
+                try:
+                    request = json.loads(approval["request_json"] or "{}")
+                except json.JSONDecodeError:
+                    request = {}
+                command = str((request.get("args") or {}).get("command") or "")
+                risk_class = classify_command(command) if command else "unknown"
+                if risk_class == "destructive" and not payload.ack_destructive:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            "destructive command requires explicit ack_destructive"
+                        ),
+                    )
         try:
             result = thread_service.decide_approval(
                 approval_id,

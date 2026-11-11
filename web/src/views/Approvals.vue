@@ -37,8 +37,16 @@ const columns = [
   {
     title: "风险",
     key: "risk",
-    width: 90,
-    render: (row: Approval) => row.request.risk || "-",
+    width: 110,
+    render: (row: Approval) =>
+      h(
+        NTag,
+        {
+          size: "small",
+          type: row.risk_class === "destructive" ? "error" : row.risk_class === "external" ? "warning" : "default",
+        },
+        { default: () => row.risk_class || row.request.risk || "-" },
+      ),
   },
   {
     title: "参数 / 原因",
@@ -98,8 +106,26 @@ async function load() {
 }
 
 async function decide(row: Approval, decision: "approve" | "reject") {
+  let ackDestructive = false;
+  if (decision === "approve" && row.risk_class === "destructive") {
+    const command = String(row.request.args?.command ?? "");
+    if (
+      !window.confirm(
+        `这是破坏性命令，确认批准？\n\n${command}\n\n批准后它会在 Executor 中执行。`,
+      )
+    ) {
+      return;
+    }
+    ackDestructive = true;
+  }
   try {
-    const result = await api.decideApproval(row.id, decision, undefined, true);
+    const result = await api.decideApproval(
+      row.id,
+      decision,
+      undefined,
+      true,
+      ackDestructive,
+    );
     message.success(
       decision === "approve" ? "已批准，Agent 继续执行" : "已拒绝，Agent 继续处理替代方案",
     );

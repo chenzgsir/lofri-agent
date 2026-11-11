@@ -2,6 +2,28 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · P7.9 Approval 安全策略
+
+**已完成**
+
+- `command_risk.classify_command`：read / write / external / destructive / unknown。
+- `ApprovalOut.risk_class` + `ack_destructive` 强制确认。
+- 审批 UI 风险标签 + confirm；CLI `--ack-destructive`。
+- 全量 **170 passed**；ruff/mypy 全绿；`pnpm build` 成功。
+- 详见 [docs/superagent-p7-9.md](./superagent-p7-9.md)。
+
+**未完成**
+
+- input steer、Main Session 工具集、SSE。
+
+**下一步 P7.10**
+
+- Input steer / worker inbox
+- Main Session eval/read/reply
+- SSE
+
+---
+
 ## 2026-11-11 · P7.8 Project 级并发控制
 
 **已完成**

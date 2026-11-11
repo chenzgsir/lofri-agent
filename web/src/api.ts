@@ -23,6 +23,7 @@ export interface Approval {
     risk?: string;
     reason?: string;
   };
+  risk_class?: string;
   status: string;
   created_at: string;
   decided_by?: string | null;
@@ -493,10 +494,16 @@ export const api = {
     decision: "approve" | "reject",
     reason?: string,
     autoRun = true,
+    ackDestructive = false,
   ) =>
     request<DecideApprovalResult>(`/approvals/${id}/decide`, {
       method: "POST",
-      body: JSON.stringify({ decision, reason, auto_run: autoRun }),
+      body: JSON.stringify({
+        decision,
+        reason,
+        auto_run: autoRun,
+        ack_destructive: ackDestructive,
+      }),
     }),
   llm: () => request<LlmInfo>("/llm"),
   providers: () => request<Provider[]>("/llm/providers"),

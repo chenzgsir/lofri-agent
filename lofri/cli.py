@@ -32,6 +32,7 @@ from lofri.llm.registry import (
 )
 from lofri.runner.fake import FakeRunner
 from lofri.runner.supervisor import WorkerSupervisor
+from lofri.service.command_risk import classify_command
 from lofri.service.thread_service import ThreadService, service_for
 from lofri.store.migrate import current_version
 
@@ -610,9 +611,11 @@ def approvals(
         return
     for row in rows:
         request = json.loads(row["request_json"] or "{}")
+        command = str((request.get("args") or {}).get("command") or "")
+        risk_class = classify_command(command) if command else "unknown"
         typer.echo(
             f"{row['id']}  thread={row['thread_id']}  tool={request.get('tool')}  "
-            f"risk={request.get('risk')}  {row['created_at']}"
+            f"risk={request.get('risk')} / {risk_class}  {row['created_at']}"
         )
         typer.echo(f"  args: {json.dumps(request.get('args'), ensure_ascii=False)}")
         typer.echo(f"  reason: {request.get('reason')}")
@@ -672,9 +675,29 @@ def approve(
     approval_id: str = typer.Argument(..., help="Approval id."),
     reject: bool = typer.Option(False, "--reject", help="Reject instead of approve."),
     reason: str = typer.Option("", "--reason", help="Decision reason."),
+    ack_destructive: bool = typer.Option(
+        False,
+        "--ack-destructive",
+        help="Required to approve a destructive command.",
+    ),
 ) -> None:
     """Approve or reject a pending tool call."""
     with _service() as service:
+        if not reject:
+            approval = service.get_approval(approval_id)
+            if approval is not None:
+                request = json.loads(approval["request_json"] or "{}")
+                command = str((request.get("args") or {}).get("command") or "")
+                if (
+                    command
+                    and classify_command(command) == "destructive"
+                    and not ack_destructive
+                ):
+                    typer.echo(
+                        "error: destructive command requires --ack-destructive",
+                        err=True,
+                    )
+                    raise typer.Exit(code=2)
         try:
             result = service.decide_approval(
                 approval_id,

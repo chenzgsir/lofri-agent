@@ -155,6 +155,7 @@ class ApprovalOut(BaseModel):
     tool_call_id: str | None = None
     kind: str
     request: dict[str, Any] = Field(default_factory=dict)
+    risk_class: str = "unknown"
     status: str
     created_at: str
     decided_by: str | None = None
@@ -167,6 +168,7 @@ class DecideApprovalRequest(BaseModel):
     reason: str | None = None
     reviewer: str = "web"
     auto_run: bool = True
+    ack_destructive: bool = False
 
 
 class DecideApprovalResponse(BaseModel):

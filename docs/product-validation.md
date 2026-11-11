@@ -55,7 +55,10 @@ API 新建 Thread 并运行：
 - 后台 PassRunner 自动 launch
 - 3 次安全审批（`od` / `python repr` / stat+git log），均人工确认
 - 26 steps / 53,693 tokens → `COMPLETED`
-- Report `ready` → Ticket `ended/ended/completed`
+- Report `ready` → Ticket 曾达到 `ended/ended/completed`
+- **重复投递复现**：再次投递同一 delivery 会 reopen 该 Ticket 并新建 Assignment（第二个 running Assignment + WAITING_APPROVAL）
+- **修复后 live 复验**：`duplicate=True`，Ticket 保持 ended，无新 Assignment
+- 为清理验证现场，最终对该 Ticket 执行 stop（`ended/ended/stopped`）；原始 completed 证据仍保留在报告/事件中
 - Main Session 收到 `Worker report ready: COMPLETED`（relay）
 
 ### 产物
@@ -76,7 +79,8 @@ API 新建 Thread 并运行：
   - 返回同一 Ticket
   - **首次发现缺陷**：重复 delivery 会把已结束 Ticket **resume** 并新建 Assignment（live 复现：同一 Ticket 出现第二个 running Assignment + WAITING_APPROVAL）
   - **已修复**：`ingest_trigger` 的 `created=False` 直接纯读返回，不 resume / 不 assign
-  - 修复后回归测试：`test_duplicate_delivery_does_not_resume_ended_ticket`
+  - **修复后 live 复验**：202 / 0.009s，`duplicate=True`，无新 Assignment
+  - 回归测试：`test_duplicate_delivery_does_not_resume_ended_ticket`
 - 错误签名 webhook：**401**
 - Approval destructive 需 `ack_destructive`（自动化测试覆盖）
 - `lofri audit export`：54 threads / 3.7MB
@@ -108,6 +112,7 @@ Source → Candidate → Main Session → Ticket → Assignment
 
 ## 9. 证据路径
 
+- UI 截图：`docs/screenshots/product-validation-dashboard.png`、`product-validation-threads.png`、`product-validation-approvals.png`
 - Webhook 请求/响应：`.ui-home/product-validation/webhook*.json`
 - Worktree：`.ui-home/product-validation/worktrees/tkt_01M74RYS.../`
 - Audit：`.ui-home/product-validation/audit.jsonl`

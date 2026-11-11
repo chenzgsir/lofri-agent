@@ -6,7 +6,7 @@
 
 **已完成**
 
-- 质量门 179 tests / ruff / mypy / selfcheck / UI build 全绿。
+- 质量门 180 tests / ruff / mypy / selfcheck / UI build 全绿。
 - CLI demo 崩溃恢复、Web Thread 运行、Superagent webhook 全链路通过。
 - Router SSE、幂等 webhook、错误签名 401、audit/backup/sandbox 验证。
 - 详见 [docs/product-validation.md](./product-validation.md)。

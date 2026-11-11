@@ -12,7 +12,7 @@
 | --- | --- |
 | `ruff check .` | PASS |
 | `mypy lofri` | PASS |
-| `pytest -q` | **179 passed** |
+| `pytest -q` | **180 passed** |
 | `lofri selfcheck`（`.ui-home`） | 全部 PASS（database/journal/llm/sandbox/mcp/webhook/ui） |
 | `cd web && pnpm build` | PASS |
 | UI 路由 `/`、`/threads`、`/approvals`、`/superagent`、`/review`、`/projects`、`/models` | 200 |
@@ -74,8 +74,9 @@ API 新建 Thread 并运行：
 
 - 重复 webhook `validation-101`：202 / 0.0097s
   - 返回同一 Ticket
-  - route decisions 5 → 5
-  - candidates 5 → 5
+  - **首次发现缺陷**：重复 delivery 会把已结束 Ticket **resume** 并新建 Assignment（live 复现：同一 Ticket 出现第二个 running Assignment + WAITING_APPROVAL）
+  - **已修复**：`ingest_trigger` 的 `created=False` 直接纯读返回，不 resume / 不 assign
+  - 修复后回归测试：`test_duplicate_delivery_does_not_resume_ended_ticket`
 - 错误签名 webhook：**401**
 - Approval destructive 需 `ack_destructive`（自动化测试覆盖）
 - `lofri audit export`：54 threads / 3.7MB
@@ -86,11 +87,12 @@ API 新建 Thread 并运行：
 
 | 级别 | 发现 | 说明 |
 | --- | --- | --- |
+| **P1（已修复）** | 重复 webhook 会 reopen 已结束 Ticket 并新建 Assignment | 同一 delivery 第二次投递时，Ticket 从 `ended/completed` 变回 `open/working`，新增 running Assignment。已改为纯读幂等返回，并加回归测试。 |
 | P2 | Worker 生成额外根目录 `validation-smoke.md` | 明确要求只写 `docs/`；Ticket 仍被判 completed。需要产物校验或更严格 prompt。 |
 | P3 | 只读 shell 验证触发 3 次审批 | `od` / `python -c` / `stat+git log` 被标 `unknown`；可增加 read-only 分类或鼓励 fs_read。 |
 | P3 | SSE 全量消息快照 | 当前 55KB；消息增长后应改增量/分页。 |
-| P3 | 浏览器截图不可用 | headless Chrome 参数限制；UI 用 HTTP 200 + build 验证，非产品失败。 |
-| P3 | 旧验收文档过期 | 已更新为 schema v6 / 179 tests / LLM Main Session。 |
+| P3 | 浏览器截图不可用 | headless Chrome `--headless=new` 参数限制；`--headless` 可正常截图，UI 已验证。 |
+| P3 | 旧验收文档过期 | 已更新为 schema v6 / 180 tests / LLM Main Session。 |
 
 ## 8. 结论
 

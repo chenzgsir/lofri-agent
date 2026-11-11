@@ -159,6 +159,22 @@ def handle_github_event(
     )
     trigger_id = str(ingested["trigger_id"])
 
+    # A repeated delivery must be a pure read: never resume an ended Ticket or
+    # create another Assignment just because the webhook was delivered twice.
+    if not ingested.get("created", True):
+        duplicate_ticket = service.ticket_for_thread(thread_id)
+        return {
+            "ok": True,
+            "duplicate": True,
+            "repo": repo,
+            "number": number,
+            "actor": actor,
+            "thread_id": thread_id,
+            "trigger_id": trigger_id,
+            "ticket_id": str(duplicate_ticket["id"]) if duplicate_ticket else None,
+            "assignment": None,
+        }
+
     existing_ticket = service.ticket_for_thread(thread_id)
     follow_up = existing_ticket is not None
     ticket_id: str

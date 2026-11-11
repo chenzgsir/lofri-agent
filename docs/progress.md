@@ -13,9 +13,10 @@
 
 **发现**
 
+- **P1（已修复）**：重复 webhook 会 reopen 已结束 Ticket 并新建 Assignment；已加纯读幂等返回 + 回归测试。
 - P2：Worker 额外写根目录 `validation-smoke.md`。
 - P3：只读 shell 审批 3 次；SSE 全量快照。
-- 旧验收文档已更新为 schema v6 / 179 tests。
+- 旧验收文档已更新为 schema v6 / 180 tests。
 
 **下一步**
 

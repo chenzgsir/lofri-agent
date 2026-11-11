@@ -111,6 +111,26 @@ def test_duplicate_delivery_does_not_create_second_ticket(
     assert second["assignment"] is None
 
 
+def test_duplicate_delivery_does_not_resume_ended_ticket(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    source_id = _source(sa, service, tmp_path)
+    source = sa.get_source(source_id)
+    first = handle_github_event(
+        sa, service, source, _issue_payload(), event="issues", delivery_id="delivery-4"
+    )
+    ticket_id = str(first["ticket_id"])
+    assignment = sa.ticket_detail(ticket_id)["assignments"][0]
+    sa.report(str(assignment["id"]), kind="ready", summary="done")
+    assert sa.get_ticket(ticket_id)["state"] == "ended"
+    second = handle_github_event(
+        sa, service, source, _issue_payload(), event="issues", delivery_id="delivery-4"
+    )
+    assert second["duplicate"] is True
+    assert sa.get_ticket(ticket_id)["state"] == "ended"
+    assert len(sa.ticket_detail(ticket_id)["assignments"]) == 1
+
+
 def test_issue_comment_uses_same_thread(
     sa: SuperagentService, service: ThreadService, tmp_path: Path
 ) -> None:

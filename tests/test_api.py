@@ -365,6 +365,20 @@ def test_approval_destructive_requires_ack(
     assert accepted.json()["decision"] == "approve"
 
 
+def test_superagent_router_stream(
+    api: tuple[TestClient, Settings, ThreadService],
+) -> None:
+    client, _settings, _service = api
+    with client.stream("GET", "/api/v1/superagent/stream") as response:
+        assert response.status_code == 200
+        for line in response.iter_lines():
+            if line.startswith("data:"):
+                payload = json.loads(line[5:].strip())
+                assert "session" in payload
+                assert "candidates" in payload
+                break
+
+
 def test_superagent_issue_webhook(
     api: tuple[TestClient, Settings, ThreadService],
     tmp_path: Path,

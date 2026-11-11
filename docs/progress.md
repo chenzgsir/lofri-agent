@@ -2,6 +2,27 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-11 · P7.14 Router SSE
+
+**已完成**
+
+- `/superagent/stream` SSE：Main Session / candidates / route decisions，2s 去重推送。
+- Router tab 优先 EventSource，回退轮询。
+- 全量 **176 passed**；ruff/mypy 全绿；`pnpm build` 成功。
+- 详见 [docs/superagent-p7-14.md](./superagent-p7-14.md)。
+
+**未完成**
+
+- reply/attention、orchestrator_eval、结构化审批、队列优先级。
+
+**下一步 P7.15**
+
+- reply / attention
+- orchestrator_eval
+- 结构化审批
+
+---
+
 ## 2026-11-11 · P7.13 Main Session Note 工具
 
 **已完成**

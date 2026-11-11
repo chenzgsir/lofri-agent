@@ -506,6 +506,14 @@ def create_app(
     def _router() -> RouterEngine:
         return RouterEngine(thread_service.db, _superagent())
 
+    def _router_snapshot() -> dict[str, Any]:
+        router = _router()
+        return {
+            "session": router.main_session(),
+            "candidates": router.list_candidates(),
+            "route_decisions": router.list_route_decisions(),
+        }
+
     def _main_session() -> MainSession:
         llm = None
         try:
@@ -637,6 +645,22 @@ def create_app(
         limit: int = Query(default=100, ge=1, le=1000),
     ) -> list[dict[str, Any]]:
         return _router().list_route_decisions(limit=limit)
+
+    @api.get("/superagent/stream")
+    async def superagent_stream(request: Request) -> EventSourceResponse:
+        async def generator() -> Any:
+            last = ""
+            while True:
+                if await request.is_disconnected():
+                    return
+                snapshot = await asyncio.to_thread(_router_snapshot)
+                payload = json.dumps(snapshot, ensure_ascii=False, default=str)
+                if payload != last:
+                    last = payload
+                    yield {"event": "router", "data": payload}
+                await asyncio.sleep(2)
+
+        return EventSourceResponse(generator())
 
     @api.post("/superagent/router/route")
     def superagent_route(payload: SuperagentRouteRequest) -> dict[str, Any]:

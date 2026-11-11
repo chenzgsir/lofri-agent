@@ -66,6 +66,7 @@ const candidates = ref<SuperagentCandidate[]>([]);
 const routeDecisions = ref<SuperagentRouteDecision[]>([]);
 const routerBusy = ref(false);
 let routerTimer: number | undefined;
+let routerEvents: EventSource | undefined;
 
 const openTickets = computed(() => tickets.value.filter((item) => item.state === "open"));
 const personTickets = computed(() =>
@@ -164,11 +165,26 @@ const attentionColumns = [
 
 onMounted(() => {
   load();
-  routerTimer = window.setInterval(loadRouter, 5000);
+  if (typeof EventSource !== "undefined") {
+    routerEvents = new EventSource("/api/v1/superagent/stream");
+    routerEvents.addEventListener("router", (event) => {
+      try {
+        const snapshot = JSON.parse((event as MessageEvent).data);
+        routerInfo.value = snapshot.session;
+        candidates.value = snapshot.candidates || [];
+        routeDecisions.value = snapshot.route_decisions || [];
+      } catch {
+        /* ignore malformed frame */
+      }
+    });
+  } else {
+    routerTimer = window.setInterval(loadRouter, 5000);
+  }
 });
 
 onBeforeUnmount(() => {
   if (routerTimer) window.clearInterval(routerTimer);
+  if (routerEvents) routerEvents.close();
 });
 
 async function loadRouter() {

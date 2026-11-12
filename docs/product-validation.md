@@ -12,7 +12,7 @@
 | --- | --- |
 | `ruff check .` | PASS |
 | `mypy lofri` | PASS |
-| `pytest -q` | **182 passed** |
+| `pytest -q` | **185 passed** |
 | `lofri selfcheck`（`.ui-home`） | 全部 PASS（database/journal/llm/sandbox/mcp/webhook/ui） |
 | `cd web && pnpm build` | PASS |
 | UI 路由 `/`、`/threads`、`/approvals`、`/superagent`、`/review`、`/projects`、`/models` | 200 |
@@ -92,11 +92,12 @@ API 新建 Thread 并运行：
 | 级别 | 发现 | 说明 |
 | --- | --- | --- |
 | **P1（已修复）** | 重复 webhook 会 reopen 已结束 Ticket 并新建 Assignment | 已改为纯读幂等返回，并加回归测试。 |
-| **P2（已修复）** | Worker 生成额外根目录 `validation-smoke.md` | 当 goal 明确“只改指定文件/Do not modify any other file”且列出路径时，`fs_write`/`fs_edit` 拒绝其他路径；加 `test_goal_restricts_write_to_named_path`。 |
-| **P3（已修复部分）** | 只读 shell 验证触发 3 次审批 | `od/stat/wc` 等识别为 `read`；worker prompt 改为优先 `fs_read/fs_list`。shell 仍需人工审批（安全边界）。 |
-| **P3（已修复）** | SSE 全量消息快照 | 首帧 full，后续只发新增 messages + 最新 candidates/routes；UI 增量 append。 |
+| **P2（已修复）** | Worker 生成额外根目录 `validation-smoke.md` | 所有任务只要 goal 含文件路径，完工后审计 `git status`；出现越界文件则 Report 改为 **blocked + Attention**，不再自动 completed。加 `test_report_executor_blocks_unexpected_workspace_file`。 |
+| **P3（已修复部分）** | 只读 shell 验证触发 3 次审批 | 严格 allowlist（`git status/diff/log/show`、`ls/dir/od/stat/file/wc/head/tail/pwd`）自动放行；含 `;&|><`、绝对盘符、`..` 一律不放行。worker prompt 优先 fs_read。 |
+| **P3（已修复）** | SSE 全量消息快照 | 首帧 full，后续只发新增 messages；UI 增量 append。 |
+| **P3（已修复）** | steer e2e 偶发超时 | 测试改为等待 `step.started` 事件屏障再注入 steer。 |
 | P3（非代码） | 浏览器截图不可用 | `--headless=new` 参数限制；`--headless` 可正常截图，Dashboard/Threads/Approvals 已验证。 |
-| P3（已修复） | 旧验收文档过期 | 已更新为 schema v6 / 182 tests。 |
+| P3（已修复） | 旧验收文档过期 | 已更新为 schema v6 / 185 tests。 |
 
 ## 8. 结论
 
@@ -110,13 +111,14 @@ Source → Candidate → Main Session → Ticket → Assignment
 
 P1/P2 与 P3 主要项已修复；仍有两个已知边界：
 
-1. 产物完整性守卫只覆盖“goal 明确限制路径”的任务，通用任务仍需人工检查产物。
-2. shell 只读命令仍要人工批准；风险分类只是元数据，不是自动放行。
+1. 产物审计依赖 goal 中的文件路径；goal 没有路径的任务无法推断“越界文件”。
+2. shell 自动放行只覆盖严格 allowlist；`python -c`、组合命令等仍需人工批准。
 
 ## 9. 修复提交
 
 - `0e53f90`：重复 webhook 幂等修复
-- `f254c28`：goal 路径守卫、read-only 分类、SSE 增量（182 tests）
+- `f254c28`：goal 路径守卫、read-only 分类、SSE 增量
+- `e7517d3`：全任务产物审计、strict read-only 自动放行、steer 屏障（185 tests）
 - `6deb3dc` / 后续 docs：验收报告与 UI 截图
 
 ## 10. 证据路径

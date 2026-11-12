@@ -6,7 +6,7 @@
 
 **已完成**
 
-- 质量门 180 tests / ruff / mypy / selfcheck / UI build 全绿。
+- 质量门 185 tests / ruff / mypy / selfcheck / UI build 全绿。
 - CLI demo 崩溃恢复、Web Thread 运行、Superagent webhook 全链路通过。
 - Router SSE、幂等 webhook、错误签名 401、audit/backup/sandbox 验证。
 - 详见 [docs/product-validation.md](./product-validation.md)。
@@ -14,9 +14,9 @@
 **发现与修复**
 
 - **P1（已修复）**：重复 webhook 会 reopen 已结束 Ticket 并新建 Assignment；纯读幂等返回 + 回归测试。
-- **P2（已修复）**：goal 明确限制路径时，`fs_write`/`fs_edit` 拒绝其他路径；测试覆盖。
-- **P3（已修复部分）**：read-only shell 分类、worker 优先 fs_read、SSE 增量。
-- 旧验收文档已更新为 schema v6 / 182 tests。
+- **P2（已修复）**：所有 goal 含路径的任务完工后审计 worktree；越界文件 → blocked + Attention。
+- **P3（已修复部分）**：严格 read-only shell 自动放行；worker 优先 fs_read；SSE 增量；steer 屏障。
+- 旧验收文档已更新为 schema v6 / 185 tests。
 
 **下一步**
 

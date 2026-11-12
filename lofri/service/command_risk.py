@@ -34,6 +34,27 @@ WRITE_PATTERNS = (
     r"\bmypy\b",
 )
 
+SAFE_READ_COMMAND_RE = re.compile(
+    r"^(git\s+(status|diff|log|show)|ls|dir|od|stat|file|wc|head|tail|pwd)(\s|$)",
+    re.IGNORECASE,
+)
+
+
+def is_safe_read_only_command(command: str) -> bool:
+    """Strict, conservative allowlist for auto-approving read-only shell calls.
+
+    No shell composition, redirection, absolute drive paths, or parent traversal.
+    """
+    text = command.strip()
+    if not text or classify_command(text) != "read":
+        return False
+    if not SAFE_READ_COMMAND_RE.match(text):
+        return False
+    if any(char in text for char in ";&|><`$()"):
+        return False
+    return not (".." in text or re.search(r"[A-Za-z]:[\\/]", text))
+
+
 
 def classify_command(command: str) -> str:
     text = command.strip()

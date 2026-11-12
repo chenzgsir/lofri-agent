@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+from pathlib import Path
 from typing import Any
 
 from lofri.errors import ConflictError, NotFoundError
 from lofri.github import GitHubError, add_issue_comment
 from lofri.service.thread_service import ThreadService
+from lofri.service.workspace_audit import audit_workspace
 from lofri.store import repo_router
 from lofri.store import repo_superagent as repo
 from lofri.store.db import Database
@@ -883,10 +885,42 @@ class SuperagentService:
         if assignment is None:
             return None
         kind = "ready" if status == "COMPLETED" else "failed"
+        payload: dict[str, Any] = {}
+        question: str | None = None
+        if status == "COMPLETED":
+            thread = self.threads.get_thread(executor_thread_id)
+            if thread is not None:
+                goal = ""
+                with contextlib.suppress(TypeError, ValueError):
+                    input_value = json.loads(str(thread["input_json"] or "{}"))
+                    if isinstance(input_value, dict):
+                        goal = str(input_value.get("goal") or "")
+                audit = audit_workspace(goal, Path(str(thread["workspace_dir"])))
+                payload = {"workspace_audit": audit}
+                raw_unexpected = audit.get("unexpected") or []
+                unexpected = (
+                    [str(item) for item in raw_unexpected]
+                    if isinstance(raw_unexpected, list)
+                    else []
+                )
+                if audit.get("available") and unexpected:
+                    kind = "blocked"
+                    question = (
+                        "Executor completed, but the workspace contains files "
+                        "outside the goal scope: "
+                        + ", ".join(str(item) for item in unexpected)
+                        + ". Review/clean them and retry."
+                    )
+                    summary = (
+                        f"{summary or 'executor completed'}; "
+                        f"unexpected files: {', '.join(str(item) for item in unexpected)}"
+                    )
         return self.report(
             str(assignment["id"]),
             kind=kind,
             summary=summary or f"executor {status.lower()}",
+            payload=payload or None,
+            question=question,
         )
 
     def retry_ticket(

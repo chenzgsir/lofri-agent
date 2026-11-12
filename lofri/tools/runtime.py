@@ -9,6 +9,7 @@ from typing import Any
 
 from lofri.errors import LofriError
 from lofri.sandbox import SandboxUnavailable, resolve_sandbox
+from lofri.service.goal_scope import goal_paths, is_restricted
 from lofri.service.thread_service import ThreadService
 
 MAX_READ_BYTES = 64 * 1024
@@ -233,25 +234,6 @@ def _resolve(workspace: Path, relative: str) -> Path:
 
 
 _REF_RE = re.compile(r"^[A-Za-z0-9_./@{}~^:-]+$")
-_RESTRICTED_GOAL_RE = re.compile(
-    r"(do not (modify|change) (any )?other files?"
-    r"|only (modify|change|create|edit) (the )?(file|path)s?"
-    r"|only (this|that) file)",
-    re.IGNORECASE,
-)
-_GOAL_PATH_RE = re.compile(
-    r"(?<![\w/.-])((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+"
-    r"\.(?:md|txt|py|json|ya?ml|toml|tsx?|jsx?|vue|css|html|sh|ps1|cfg|ini))"
-)
-
-
-def _goal_allowed_paths(goal: str) -> list[str]:
-    return sorted(
-        {
-            match.replace("\\", "/").lstrip("./")
-            for match in _GOAL_PATH_RE.findall(goal)
-        }
-    )
 
 
 def _thread_goal(service: ThreadService, thread_id: str) -> str:
@@ -270,9 +252,9 @@ def _enforce_goal_path(
 ) -> None:
     """When a goal explicitly restricts changes, only allow paths named in it."""
     goal = _thread_goal(service, thread_id)
-    if not _RESTRICTED_GOAL_RE.search(goal):
+    if not is_restricted(goal):
         return
-    allowed = _goal_allowed_paths(goal)
+    allowed = goal_paths(goal)
     if not allowed:
         return
     normalized = relative.strip().replace("\\", "/").lstrip("./")

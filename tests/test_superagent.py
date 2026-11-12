@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -136,6 +137,39 @@ def test_reply_ticket_uses_source_channel(
     assert calls[0]["issue_number"] == 7
     assert calls[0]["dry_run"] is True
     assert sa.list_outbound(ticket_id)[0]["id"] == outbound["id"]
+
+
+def test_report_executor_blocks_unexpected_workspace_file(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "audit-workspace"
+    service.ensure_project("audit", workspace)
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+    source_id = sa.create_source("github", "audit/repo")
+    thread_id = sa.create_thread(source_id, "audit/repo#1", "Audit")
+    trigger_id = sa.ingest_trigger(
+        thread_id,
+        external_id="audit-1",
+        kind="issues",
+        actor="alice",
+        payload={
+            "title": "Create docs/expected.md",
+            "body": (
+                "Create docs/expected.md containing exactly ok. "
+                "Do not modify any other file."
+            ),
+        },
+    )["trigger_id"]
+    ticket_id = sa.evaluate(trigger_id)["ticket_id"]
+    assignment = sa.assign_ticket(ticket_id, project_name="audit")
+    (workspace / "unexpected.md").write_text("extra", encoding="utf-8")
+    sa.report_executor(
+        str(assignment["executor_thread_id"]), "COMPLETED", "done"
+    )
+    detail = sa.ticket_detail(ticket_id)
+    assert detail["reports"][-1]["kind"] == "blocked"
+    assert detail["ticket"]["stage"] == "person/answer"
+    assert detail["attentions"] and detail["attentions"][0]["status"] == "open"
 
 
 def test_trigger_ingest_is_idempotent(

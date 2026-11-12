@@ -97,6 +97,29 @@ def test_shell_call_parks_until_approved(
     assert any("approved-shell" in (message.get("content") or "") for message in tool_messages)
 
 
+def test_safe_read_only_shell_is_auto_approved(
+    service: ThreadService, settings: Settings
+) -> None:
+    thread_id = _new_thread(service, settings)
+    responses = _approval_script()
+    responses[0].message["tool_calls"][0]["function"] = {
+        "name": "shell_exec",
+        "arguments": json.dumps({"command": "od -c /dev/null"}),
+    }
+    supervisor = WorkerSupervisor(
+        service,
+        thread_id,
+        mode="agent",
+        max_steps=8,
+        heartbeat_s=1.0,
+        timeout_s=20.0,
+        lease_ttl_s=20.0,
+        llm=ScriptedLLM(responses),
+    )
+    assert supervisor.run() == "COMPLETED"
+    assert service.list_approvals(status="pending") == []
+
+
 def test_reject_call_returns_denial_to_model(
     service: ThreadService, settings: Settings
 ) -> None:

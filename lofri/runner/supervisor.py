@@ -39,6 +39,7 @@ from lofri.events.models import EventType
 from lofri.ids import new_id
 from lofri.llm.client import LLMClient, build_llm
 from lofri.mcp_client import MCPManager, MCPTool, load_mcp_config
+from lofri.service.command_risk import is_safe_read_only_command
 from lofri.service.policy import ToolDecision
 from lofri.service.state_machine import TERMINAL
 from lofri.service.thread_service import ThreadService
@@ -444,15 +445,24 @@ class WorkerSupervisor:
             if not approved:
                 decision = self.service.evaluate_tool(self.thread_id, tool_name, args)
                 if decision.kind == "approval":
-                    approval_id = self.service.park_tool_call(
-                        self.thread_id,
-                        tool_step_id,
-                        tool_name,
-                        args,
-                        tool_call_id,
-                        decision,
-                    )
-                    raise WorkerParked(approval_id)
+                    if (
+                        tool_name == "shell_exec"
+                        and is_safe_read_only_command(
+                            str(args.get("command") or "")
+                        )
+                    ):
+                        approved = True
+                        risk = "read"
+                    else:
+                        approval_id = self.service.park_tool_call(
+                            self.thread_id,
+                            tool_step_id,
+                            tool_name,
+                            args,
+                            tool_call_id,
+                            decision,
+                        )
+                        raise WorkerParked(approval_id)
                 if decision.kind == "deny":
                     denied = {"ok": False, "error": decision.reason}
                     message = self.service.append_message(

@@ -29,8 +29,8 @@ def test_steer_reaches_running_worker_thread(
         service,
         thread_id,
         mode="fake",
-        steps=12,
-        sleep_s=0.08,
+        steps=20,
+        sleep_s=0.1,
         heartbeat_s=0.05,
         timeout_s=10,
         lease_ttl_s=30,
@@ -39,11 +39,16 @@ def test_steer_reaches_running_worker_thread(
     worker = threading.Thread(target=supervisor.run, name="steer-e2e")
     worker.start()
     try:
+        # Barrier: only steer after the worker has actually started a step.
         deadline = time.monotonic() + 5
+        started = False
         while time.monotonic() < deadline:
-            if service.get_thread(thread_id)["status"] == "RUNNING":
+            events = service.list_events(thread_id)
+            if any(str(event.type) == "step.started" for event in events):
+                started = True
                 break
             time.sleep(0.02)
+        assert started
         supervisor.steer("please also update the docs")
         worker.join(timeout=20)
     finally:

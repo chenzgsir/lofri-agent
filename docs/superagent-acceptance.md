@@ -94,5 +94,5 @@ cd web; pnpm build
 3. Recover 不自动重启 Executor，需要 retry。
 4. GitHub Channel 默认 dry-run；无 Feishu/IM adapter。
 5. Main Session 工具集有限：read/note/reply/route，尚无完整 eval 工具。
-6. Worker 仍可能生成额外文件；需要人工检查产物。
+6. Worker 仍可能生成额外文件；goal 明确限制路径时工具层会拒绝越界写入，通用任务仍需人工检查产物。
 7. Docker 可用、OS sandbox 不可用时按 fail-closed 选择。

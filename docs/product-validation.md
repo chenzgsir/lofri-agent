@@ -116,7 +116,8 @@ P1/P2 与 P3 主要项已修复；仍有两个已知边界：
 ## 9. 修复提交
 
 - `0e53f90`：重复 webhook 幂等修复
-- 本轮：goal 路径守卫、read-only 分类、SSE 增量、测试 **182 passed**
+- `f254c28`：goal 路径守卫、read-only 分类、SSE 增量（182 tests）
+- `6deb3dc` / 后续 docs：验收报告与 UI 截图
 
 ## 10. 证据路径
 

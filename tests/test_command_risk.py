@@ -19,6 +19,14 @@ def test_safe_and_external_commands() -> None:
     assert classify_command("npm publish") == "external"
 
 
+def test_read_commands_and_composites() -> None:
+    assert classify_command("od -c docs/a.md") == "read"
+    assert classify_command("stat docs/a.md") == "read"
+    assert classify_command("wc -c docs/a.md") == "read"
+    # A composite with arbitrary code is not read-only.
+    assert classify_command("od -c docs/a.md && python -c 'print(1)'") == "unknown"
+
+
 def test_unknown_is_not_safe() -> None:
     assert classify_command("") == "unknown"
     assert classify_command("some-unknown-binary --flag") == "unknown"

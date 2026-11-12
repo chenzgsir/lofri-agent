@@ -12,7 +12,7 @@
 | --- | --- |
 | `ruff check .` | PASS |
 | `mypy lofri` | PASS |
-| `pytest -q` | **180 passed** |
+| `pytest -q` | **182 passed** |
 | `lofri selfcheck`（`.ui-home`） | 全部 PASS（database/journal/llm/sandbox/mcp/webhook/ui） |
 | `cd web && pnpm build` | PASS |
 | UI 路由 `/`、`/threads`、`/approvals`、`/superagent`、`/review`、`/projects`、`/models` | 200 |
@@ -87,16 +87,16 @@ API 新建 Thread 并运行：
 - `lofri backup`：4.9MB
 - `lofri sandbox`：docker available / os unavailable / local warning
 
-## 7. 验收发现
+## 7. 验收发现与修复
 
 | 级别 | 发现 | 说明 |
 | --- | --- | --- |
-| **P1（已修复）** | 重复 webhook 会 reopen 已结束 Ticket 并新建 Assignment | 同一 delivery 第二次投递时，Ticket 从 `ended/completed` 变回 `open/working`，新增 running Assignment。已改为纯读幂等返回，并加回归测试。 |
-| P2 | Worker 生成额外根目录 `validation-smoke.md` | 明确要求只写 `docs/`；Ticket 仍被判 completed。需要产物校验或更严格 prompt。 |
-| P3 | 只读 shell 验证触发 3 次审批 | `od` / `python -c` / `stat+git log` 被标 `unknown`；可增加 read-only 分类或鼓励 fs_read。 |
-| P3 | SSE 全量消息快照 | 当前 55KB；消息增长后应改增量/分页。 |
-| P3 | 浏览器截图不可用 | headless Chrome `--headless=new` 参数限制；`--headless` 可正常截图，UI 已验证。 |
-| P3 | 旧验收文档过期 | 已更新为 schema v6 / 180 tests / LLM Main Session。 |
+| **P1（已修复）** | 重复 webhook 会 reopen 已结束 Ticket 并新建 Assignment | 已改为纯读幂等返回，并加回归测试。 |
+| **P2（已修复）** | Worker 生成额外根目录 `validation-smoke.md` | 当 goal 明确“只改指定文件/Do not modify any other file”且列出路径时，`fs_write`/`fs_edit` 拒绝其他路径；加 `test_goal_restricts_write_to_named_path`。 |
+| **P3（已修复部分）** | 只读 shell 验证触发 3 次审批 | `od/stat/wc` 等识别为 `read`；worker prompt 改为优先 `fs_read/fs_list`。shell 仍需人工审批（安全边界）。 |
+| **P3（已修复）** | SSE 全量消息快照 | 首帧 full，后续只发新增 messages + 最新 candidates/routes；UI 增量 append。 |
+| P3（非代码） | 浏览器截图不可用 | `--headless=new` 参数限制；`--headless` 可正常截图，Dashboard/Threads/Approvals 已验证。 |
+| P3（已修复） | 旧验收文档过期 | 已更新为 schema v6 / 182 tests。 |
 
 ## 8. 结论
 
@@ -108,9 +108,17 @@ Source → Candidate → Main Session → Ticket → Assignment
   → Router/SSE 可观测
 ```
 
-主链路可用，但产物完整性（P2）和审批体验（P3）仍需修复；不建议把当前版本标为“无保留生产可用”。
+P1/P2 与 P3 主要项已修复；仍有两个已知边界：
 
-## 9. 证据路径
+1. 产物完整性守卫只覆盖“goal 明确限制路径”的任务，通用任务仍需人工检查产物。
+2. shell 只读命令仍要人工批准；风险分类只是元数据，不是自动放行。
+
+## 9. 修复提交
+
+- `0e53f90`：重复 webhook 幂等修复
+- 本轮：goal 路径守卫、read-only 分类、SSE 增量、测试 **182 passed**
+
+## 10. 证据路径
 
 - UI 截图：`docs/screenshots/product-validation-dashboard.png`、`product-validation-threads.png`、`product-validation-approvals.png`
 - Webhook 请求/响应：`.ui-home/product-validation/webhook*.json`

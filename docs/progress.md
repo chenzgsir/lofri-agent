@@ -11,12 +11,12 @@
 - Router SSE、幂等 webhook、错误签名 401、audit/backup/sandbox 验证。
 - 详见 [docs/product-validation.md](./product-validation.md)。
 
-**发现**
+**发现与修复**
 
-- **P1（已修复）**：重复 webhook 会 reopen 已结束 Ticket 并新建 Assignment；已加纯读幂等返回 + 回归测试。
-- P2：Worker 额外写根目录 `validation-smoke.md`。
-- P3：只读 shell 审批 3 次；SSE 全量快照。
-- 旧验收文档已更新为 schema v6 / 180 tests。
+- **P1（已修复）**：重复 webhook 会 reopen 已结束 Ticket 并新建 Assignment；纯读幂等返回 + 回归测试。
+- **P2（已修复）**：goal 明确限制路径时，`fs_write`/`fs_edit` 拒绝其他路径；测试覆盖。
+- **P3（已修复部分）**：read-only shell 分类、worker 优先 fs_read、SSE 增量。
+- 旧验收文档已更新为 schema v6 / 182 tests。
 
 **下一步**
 

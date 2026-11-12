@@ -506,10 +506,31 @@ def create_app(
     def _router() -> RouterEngine:
         return RouterEngine(thread_service.db, _superagent())
 
-    def _router_snapshot() -> dict[str, Any]:
+    def _router_snapshot(after_message_id: str | None = None) -> dict[str, Any]:
         router = _router()
+        detail = router.main_session()
+        messages = detail["messages"]
+        delta = after_message_id is not None
+        if after_message_id:
+            index = next(
+                (
+                    position
+                    for position, item in enumerate(messages)
+                    if item["id"] == after_message_id
+                ),
+                None,
+            )
+            messages = messages[index + 1 :] if index is not None else []
+        last_id = (
+            str(detail["messages"][-1]["id"])
+            if detail["messages"]
+            else None
+        )
         return {
-            "session": router.main_session(),
+            "session": detail["session"],
+            "messages": messages,
+            "delta": delta,
+            "last_message_id": last_id,
             "candidates": router.list_candidates(),
             "route_decisions": router.list_route_decisions(),
         }
@@ -650,14 +671,16 @@ def create_app(
     @api.get("/superagent/stream")
     async def superagent_stream(request: Request) -> EventSourceResponse:
         async def generator() -> Any:
-            last = ""
+            last_payload = ""
+            last_message_id: str | None = None
             while True:
                 if await request.is_disconnected():
                     return
-                snapshot = await asyncio.to_thread(_router_snapshot)
+                snapshot = await asyncio.to_thread(_router_snapshot, last_message_id)
                 payload = json.dumps(snapshot, ensure_ascii=False, default=str)
-                if payload != last:
-                    last = payload
+                if payload != last_payload:
+                    last_payload = payload
+                    last_message_id = snapshot.get("last_message_id")
                     yield {"event": "router", "data": payload}
                 await asyncio.sleep(2)
 

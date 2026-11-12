@@ -49,6 +49,10 @@ def classify_command(command: str) -> str:
     for pattern in WRITE_PATTERNS:
         if re.search(pattern, text, re.IGNORECASE | re.MULTILINE):
             return "write"
-    if re.match(r"^\s*(ls|dir|cat|type|grep|rg|git\s+(status|diff|log|show)|pwd)\b", lowered):
+    if re.match(
+        r"^\s*(ls|dir|cat|type|grep|rg|od|stat|file|wc|head|tail|"
+        r"git\s+(status|diff|log|show)|pwd)\b",
+        lowered,
+    ) and not re.search(r"\b(python|python3|sh|bash|powershell|pwsh)\b|[;&|]", lowered):
         return "read"
     return "unknown"

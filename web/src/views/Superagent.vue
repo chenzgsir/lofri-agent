@@ -171,7 +171,24 @@ onMounted(() => {
     routerEvents.addEventListener("router", (event) => {
       try {
         const snapshot = JSON.parse((event as MessageEvent).data);
-        routerInfo.value = snapshot.session;
+        if (snapshot.delta) {
+          const current = routerInfo.value;
+          if (current) {
+            current.messages = [...current.messages, ...(snapshot.messages || [])];
+            current.session = snapshot.session;
+            routerInfo.value = { ...current };
+          } else {
+            routerInfo.value = {
+              session: snapshot.session,
+              messages: snapshot.messages || [],
+            };
+          }
+        } else {
+          routerInfo.value = {
+            session: snapshot.session,
+            messages: snapshot.messages || [],
+          };
+        }
         candidates.value = snapshot.candidates || [];
         routeDecisions.value = snapshot.route_decisions || [];
       } catch {

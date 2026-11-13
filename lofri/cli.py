@@ -32,6 +32,7 @@ from lofri.llm.registry import (
 )
 from lofri.runner.fake import FakeRunner
 from lofri.runner.supervisor import WorkerSupervisor
+from lofri.service.capabilities import preflight_task
 from lofri.service.command_risk import classify_command
 from lofri.service.thread_service import ThreadService, service_for
 from lofri.store.migrate import current_version
@@ -262,6 +263,12 @@ def _apply_llm_overrides(
     if not updates:
         return settings
     return settings.model_copy(update=updates)
+
+
+@app.command()
+def preflight(goal: str = typer.Argument(..., help="Task goal to assess.")) -> None:
+    """Show the adaptive capability plan for a task goal."""
+    typer.echo(json.dumps(preflight_task(goal).as_dict(), ensure_ascii=False, indent=2))
 
 
 @app.command()

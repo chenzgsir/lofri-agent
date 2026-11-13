@@ -19,6 +19,10 @@ class ConflictError(LofriError):
     pass
 
 
+class CapabilityError(LofriError):
+    """A required tool or artifact capability is unavailable."""
+
+
 class IllegalTransition(LofriError):
     def __init__(self, current: str, trigger: str) -> None:
         super().__init__(f"illegal transition: {current} --[{trigger}]--> ?")

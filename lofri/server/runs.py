@@ -10,10 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lofri.config import Settings
-from lofri.errors import ConflictError, LofriError, NotFoundError
+from lofri.errors import CapabilityError, ConflictError, LofriError, NotFoundError
+from lofri.events.models import EventType
 from lofri.llm.client import LLMClient, build_llm
 from lofri.runner.supervisor import WorkerSupervisor
 from lofri.server.schemas import RunRequest
+from lofri.service.capabilities import preflight_task
 from lofri.service.thread_service import ThreadService
 from lofri.service.workspace_audit import audit_workspace
 from lofri.timeutil import utcnow_iso
@@ -87,6 +89,26 @@ class RunManager:
         if str(thread["status"]) == "SUSPENDED":
             self.service.transition(thread_id, "resume", actor="web")
             thread = self.service.get_thread(thread_id)
+        if thread is None:
+            raise NotFoundError(f"thread not found after {thread_id}")
+        try:
+            input_value = json.loads(str(thread["input_json"] or "{}"))
+        except (TypeError, ValueError):
+            input_value = {}
+        goal = str(input_value.get("goal") or "") if isinstance(input_value, dict) else ""
+        plan = preflight_task(goal)
+        self.service.append_event(
+            thread_id,
+            EventType.PREFLIGHT,
+            actor="supervisor",
+            payload={"preflight": plan.as_dict()},
+        )
+        if plan.action == "block":
+            raise CapabilityError(
+                f"capability preflight blocked: {plan.reason}; "
+                f"fallback={plan.fallback or 'none'}"
+            )
+        effective_steps = max(request.max_steps, plan.recommended_max_steps)
         with self._lock:
             existing = self._runs.get(thread_id)
             if existing is not None and existing.state == "running":
@@ -108,7 +130,7 @@ class RunManager:
                 provider=settings.llm_provider,
                 model=settings.llm_model,
                 mode=request.mode,
-                max_steps=request.max_steps,
+                max_steps=effective_steps,
                 provider_override=request.provider,
                 model_override=request.model,
             )
@@ -129,7 +151,7 @@ class RunManager:
                 self.service,
                 record.thread_id,
                 mode=request.mode,
-                max_steps=request.max_steps,
+                max_steps=record.max_steps,
                 crash_after=request.crash_after,
                 heartbeat_s=self.settings.worker_heartbeat_s,
                 timeout_s=max(self.settings.worker_timeout_s, 180.0),

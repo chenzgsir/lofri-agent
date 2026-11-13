@@ -32,6 +32,10 @@ class CreateThreadRequest(BaseModel):
     priority: int = Field(default=1, ge=0, le=9)
 
 
+class PreflightRequest(BaseModel):
+    goal: str = Field(min_length=1)
+
+
 class ThreadSummary(BaseModel):
     id: str
     project_id: str

@@ -46,6 +46,7 @@ from lofri.server.schemas import (
     LlmInfoOut,
     MessageOut,
     ModelOut,
+    PreflightRequest,
     ProjectOut,
     ProviderOut,
     ReviewRequest,
@@ -65,6 +66,7 @@ from lofri.server.schemas import (
     ThreadSummary,
     UseLlmRequest,
 )
+from lofri.service.capabilities import preflight_task
 from lofri.service.command_risk import classify_command
 from lofri.service.state_machine import TERMINAL, ThreadStatus
 from lofri.service.thread_service import ThreadService, service_for
@@ -240,6 +242,10 @@ def create_app(
             ui_available=(dist / "index.html").exists(),
             llm=_llm_info(resolved_settings),
         )
+
+    @api.post("/preflight")
+    def preflight(payload: PreflightRequest) -> dict[str, Any]:
+        return preflight_task(payload.goal).as_dict()
 
     # ------------------------------------------------------------------ projects
     @api.get("/projects", response_model=list[ProjectOut])

@@ -110,9 +110,9 @@ class RunManager:
             allowed_provisioning = policy.get("allowed_provisioning")
             if isinstance(allowed_provisioning, list):
                 denied = [
-                    str(item.get("package"))
-                    for item in plan.install
-                    if str(item.get("package")) not in allowed_provisioning
+                    package
+                    for package in plan.required
+                    if package not in allowed_provisioning
                 ]
                 if denied:
                     raise CapabilityError(
@@ -131,7 +131,7 @@ class RunManager:
             except Exception as exc:
                 raise CapabilityError(f"project env failed: {exc}") from exc
             self.service.set_thread_env(thread_id, str(env.path))
-            install = provision(plan.as_dict(), python=str(env.python))
+            install = provision(plan.as_dict(), environment=env)
             self.service.append_event(
                 thread_id,
                 EventType.PROVISION,

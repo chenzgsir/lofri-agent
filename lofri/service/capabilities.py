@@ -32,14 +32,12 @@ class InstallRecipe:
     package: str
     version: str
     module: str
-    sha256: str = ""
 
     def as_dict(self) -> dict[str, str]:
         return {
             "package": self.package,
             "version": self.version,
             "module": self.module,
-            "sha256": self.sha256,
         }
 
 
@@ -49,31 +47,26 @@ _RECIPES: dict[str, list[InstallRecipe]] = {
             "python-pptx",
             "1.0.2",
             "pptx",
-            "160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba",
         ),
         InstallRecipe(
             "lxml",
             "6.1.3",
             "lxml",
-            "3e9a00d1c2c30936f7add097c41afc5da6556c580909104aafd382cac92a855c",
         ),
         InstallRecipe(
             "pillow",
             "13.0.0",
             "PIL",
-            "ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b",
         ),
         InstallRecipe(
             "xlsxwriter",
             "3.3.1",
             "xlsxwriter",
-            "8e2c89e59d733fe59e112317218c64fbbc276d90a8c144ebd6f7fa15e7ab184a",
         ),
         InstallRecipe(
             "typing-extensions",
             "4.15.0",
             "typing_extensions",
-            "f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548",
         ),
     ],
     "docx": [
@@ -81,19 +74,16 @@ _RECIPES: dict[str, list[InstallRecipe]] = {
             "python-docx",
             "1.1.2",
             "docx",
-            "08c20d6058916fb19853fcf080f7f42b6270d89eac9fa5f8c15f691c0017fabe",
         ),
         InstallRecipe(
             "lxml",
             "6.1.3",
             "lxml",
-            "3e9a00d1c2c30936f7add097c41afc5da6556c580909104aafd382cac92a855c",
         ),
         InstallRecipe(
             "typing-extensions",
             "4.15.0",
             "typing_extensions",
-            "f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548",
         ),
     ],
     "xlsx": [
@@ -101,13 +91,11 @@ _RECIPES: dict[str, list[InstallRecipe]] = {
             "openpyxl",
             "3.1.5",
             "openpyxl",
-            "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2",
         ),
         InstallRecipe(
             "et-xmlfile",
             "2.0.0",
             "et_xmlfile",
-            "7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa",
         ),
     ],
 }

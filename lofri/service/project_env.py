@@ -1,17 +1,18 @@
-"""Project-scoped dependency environments (not per-thread)."""
+"""Project-scoped dependency environment backed by the Office capability uv project."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from lofri.service.provisioning import load_lock
-
-_LOCK_PATH = Path(__file__).resolve().parents[1] / "provisioning.lock.json"
+OFFICE_PROJECT = Path(__file__).resolve().parents[1] / "capabilities" / "office"
+OFFICE_LOCK = OFFICE_PROJECT / "uv.lock"
+OFFICE_MANIFEST = OFFICE_PROJECT / "pyproject.toml"
 
 
 def _slug(name: str) -> str:
@@ -26,7 +27,10 @@ def _python_path(env: Path) -> Path:
 
 
 def lock_digest() -> str:
-    return hashlib.sha256(_LOCK_PATH.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    digest.update(OFFICE_LOCK.read_bytes())
+    digest.update(OFFICE_MANIFEST.read_bytes())
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -39,7 +43,7 @@ class ProjectEnvironment:
 
 
 def ensure(project_name: str, home: Path) -> ProjectEnvironment:
-    """Create/reuse a project-scoped venv keyed by the provisioning lock."""
+    """Create/reuse a project-scoped venv keyed by the Office uv.lock."""
     env = (home / "envs" / _slug(project_name)).resolve()
     python = _python_path(env)
     marker = env / "lofri-env.json"
@@ -68,8 +72,23 @@ def ensure(project_name: str, home: Path) -> ProjectEnvironment:
     return ProjectEnvironment(env, python)
 
 
-def package_versions() -> dict[str, str]:
-    return {
-        name: str(value.get("version"))
-        for name, value in load_lock().items()
-    }
+def sync(env: ProjectEnvironment, *, timeout_s: int = 180) -> subprocess.CompletedProcess[str]:
+    """Install the frozen Office lock into the project environment."""
+    return subprocess.run(
+        [
+            "uv",
+            "sync",
+            "--project",
+            str(OFFICE_PROJECT),
+            "--frozen",
+            "--no-dev",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+        check=False,
+        env={
+            **os.environ,
+            "UV_PROJECT_ENVIRONMENT": str(env.path),
+        },
+    )

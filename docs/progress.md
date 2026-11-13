@@ -2,11 +2,32 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-13 · 通用任务验证
+
+**已完成**
+
+- T1 中期编码：35 steps / 39.5k，15 tests passed。
+- T2 研究：21 steps / 88k，1,446 words / 5 sections / 14 citations。
+- T3 文稿：已产出 1,750 words，但 max steps 20 → FAILED。
+- T4 PPT：无 python-pptx/docx；33 steps / 53k，无 .pptx。
+- 路由：2 tickets/2 accept；follow-up 复用 ticket；follow-up input 已修复并 live 验证；stop 正常。
+- 子会话：T2/T3 并发共享同一 workspace；Superagent Executor 使用独立 worktree。
+- 看门狗：timeout → RUNNING；recover → PENDING。
+- 详见 [docs/general-task-validation.md](./general-task-validation.md)。
+- 全量 **187 passed**。
+
+**发现**
+
+- max steps 耗尽但产物完成仍 FAILED（文稿 T3）。
+- Office 任务无工具/依赖（PPT T4）。
+- Web Thread 共享 workspace，产物审计未覆盖。
+- 审批摩擦高（pytest/pip）。
+
 ## 2026-11-11 · 产品验证（模拟用户）
 
 **已完成**
 
-- 质量门 185 tests / ruff / mypy / selfcheck / UI build 全绿。
+- 质量门 187 tests / ruff / mypy / selfcheck / UI build 全绿。
 - CLI demo 崩溃恢复、Web Thread 运行、Superagent webhook 全链路通过。
 - Router SSE、幂等 webhook、错误签名 401、audit/backup/sandbox 验证。
 - 详见 [docs/product-validation.md](./product-validation.md)。

@@ -39,14 +39,14 @@ EXPECTED_TABLES = {
 
 
 def test_migrate_creates_schema(db: Database) -> None:
-    assert current_version(db.conn) == 6
+    assert current_version(db.conn) == 7
     assert {name for name in db.table_names() if not name.startswith("sqlite_")} >= EXPECTED_TABLES
 
 
 def test_migrate_is_idempotent(db: Database) -> None:
-    assert apply_migrations(db) == 6
-    assert apply_migrations(db) == 6
-    assert current_version(db.conn) == 6
+    assert apply_migrations(db) == 7
+    assert apply_migrations(db) == 7
+    assert current_version(db.conn) == 7
 
 
 def test_wal_mode_enabled(db: Database) -> None:
@@ -73,5 +73,6 @@ def test_unknown_thread_fk_is_rejected(db: Database) -> None:
             "INSERT INTO steps (id, thread_id, step_no, attempt, phase, status,"
             " idempotency_key, started_at) VALUES ('x','missing',1,1,'llm','running','k','t')"
         )
+
 
 

@@ -23,6 +23,9 @@ TOOL_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "review_submit": (),
     "shell_exec": ("exec",),
     "git": ("vcs.read",),
+    "slides_create": ("fs.write",),
+    "doc_create": ("fs.write",),
+    "sheet_create": ("fs.write",),
 }
 
 TOOL_RISK: dict[str, str] = {
@@ -35,6 +38,9 @@ TOOL_RISK: dict[str, str] = {
     "review_submit": "none",
     "shell_exec": "exec",
     "git": "write",
+    "slides_create": "write",
+    "doc_create": "write",
+    "sheet_create": "write",
 }
 
 _GIT_READ_ACTIONS = {"status", "diff", "log"}
@@ -111,6 +117,9 @@ def evaluate(tool: str, args: dict[str, Any], policy: dict[str, Any] | None = No
         "fs_search",
         "fs_write",
         "fs_edit",
+        "slides_create",
+        "doc_create",
+        "sheet_create",
         "review_submit",
     }:
         return ToolDecision(kind="allow", risk=risk)

@@ -927,6 +927,7 @@ def create_app(
                 title=payload.title,
                 goal=payload.goal or payload.title,
                 priority=payload.priority,
+                isolate_workspace=payload.isolate_workspace,
             )
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

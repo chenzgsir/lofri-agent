@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,7 @@ from typing import Any
 from lofri.config import Settings
 from lofri.errors import ConflictError, NotFoundError
 from lofri.events.models import Event, EventType
+from lofri.ids import new_id
 from lofri.service.policy import ToolDecision, evaluate
 from lofri.store import (
     repo_approvals,
@@ -65,12 +68,19 @@ class ThreadService:
         priority: int = 1,
         budget_tokens: int = 200_000,
         max_wall_seconds: int = 1800,
+        isolate_workspace: bool = False,
     ) -> str:
+        project = self.get_project_by_name(project_name)
+        if project is None:
+            raise NotFoundError(f"project not found: {project_name}")
+        thread_id = new_id("th")
+        workspace_dir: str | None = None
+        if isolate_workspace:
+            workspace_dir = self._create_isolated_workspace(
+                thread_id, Path(str(project["workspace_dir"]))
+            )
         with self.db.transaction() as conn:
-            project = repo_projects.get_project_by_name(conn, project_name)
-            if project is None:
-                raise NotFoundError(f"project not found: {project_name}")
-            thread_id = repo_threads.create_thread(
+            repo_threads.create_thread(
                 conn,
                 project_id=str(project["id"]),
                 title=title,
@@ -78,6 +88,8 @@ class ThreadService:
                 priority=priority,
                 budget_tokens=budget_tokens,
                 max_wall_seconds=max_wall_seconds,
+                workspace_dir=workspace_dir,
+                thread_id=thread_id,
             )
             repo_events.append_event(
                 conn,
@@ -92,7 +104,62 @@ class ThreadService:
                 role="user",
                 content=goal,
             )
-            return thread_id
+        return thread_id
+
+    def _create_isolated_workspace(self, thread_id: str, base: Path) -> str:
+        base = base.resolve()
+        target = (base.parent / ".lofri-threads" / thread_id).resolve()
+        if target.exists():
+            raise ConflictError(f"thread workspace already exists: {target}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            top = subprocess.run(
+                ["git", "-C", str(base), "rev-parse", "--show-toplevel"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            is_repo = top.returncode == 0 and Path(top.stdout.strip()).resolve() == base
+            if is_repo:
+                created = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(base),
+                        "worktree",
+                        "add",
+                        "--detach",
+                        str(target),
+                        "HEAD",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                if created.returncode == 0:
+                    return str(target)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if base.exists():
+            shutil.copytree(
+                base,
+                target,
+                ignore=shutil.ignore_patterns(
+                    ".git",
+                    ".venv",
+                    "node_modules",
+                    "__pycache__",
+                    ".pytest_cache",
+                    ".ruff_cache",
+                    ".mypy_cache",
+                ),
+            )
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+        return str(target)
+
 
     def get_thread(self, thread_id: str) -> sqlite3.Row | None:
         return repo_threads.get_thread_with_project(self.db.conn, thread_id)
@@ -228,18 +295,31 @@ class ThreadService:
                 payload={"step_no": step_no, "attempt": attempt, "status": status},
             )
 
-    def write_artifact(self, thread_id: str, step_id: str | None, name: str, content: str) -> str:
+    def write_artifact(
+        self, thread_id: str, step_id: str | None, name: str, content: str
+    ) -> str:
         """Write a file into the project workspace and record it (I/O outside the tx)."""
+        return self.write_artifact_bytes_at(
+            thread_id, step_id, name, content.encode("utf-8")
+        )
+
+    def write_artifact_bytes_at(
+        self,
+        thread_id: str,
+        step_id: str | None,
+        relative_path: str,
+        data: bytes,
+    ) -> str:
+        """Write bytes at a workspace-relative path and record the artifact."""
         thread = self.get_thread(thread_id)
         if thread is None:
             raise NotFoundError(f"thread not found: {thread_id}")
         workspace = Path(str(thread["workspace_dir"])).resolve()
         workspace.mkdir(parents=True, exist_ok=True)
-        safe_name = Path(name).name
-        target = (workspace / safe_name).resolve()
+        target = (workspace / relative_path).resolve()
         if workspace not in target.parents and target != workspace:
-            raise ConflictError(f"artifact escapes workspace: {name}")
-        data = content.encode("utf-8")
+            raise ConflictError(f"artifact escapes workspace: {relative_path}")
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         rel_path = target.relative_to(workspace).as_posix()
         with self.db.transaction() as conn:
@@ -248,7 +328,7 @@ class ThreadService:
                 thread_id=thread_id,
                 step_id=step_id,
                 kind="file",
-                name=safe_name,
+                name=target.name,
                 rel_path=rel_path,
                 content=data,
             )
@@ -258,7 +338,7 @@ class ThreadService:
                 type=EventType.ARTIFACT_CREATED,
                 actor="worker",
                 step_id=step_id,
-                payload={"name": safe_name, "path": rel_path, "size": len(data)},
+                payload={"name": target.name, "path": rel_path, "size": len(data)},
             )
             return artifact_id
 

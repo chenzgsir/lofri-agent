@@ -1,20 +1,31 @@
 """Controlled capability provisioning.
 
-Only known, pinned recipes are installed; the Executor never runs pip itself.
-Target is the Lofri runtime environment (the process that executes tools).
+Only pinned, hash-verified recipes are installed; the Executor never runs pip.
+Target is the current Lofri runtime environment.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+
+_LOCK_PATH = Path(__file__).resolve().parents[1] / "provisioning.lock.json"
 
 
 def module_available(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
+
+
+def load_lock() -> dict[str, dict[str, str]]:
+    value = json.loads(_LOCK_PATH.read_text(encoding="utf-8"))
+    packages = value.get("packages")
+    return packages if isinstance(packages, dict) else {}
 
 
 @dataclass
@@ -36,30 +47,49 @@ class ProvisionResult:
 
 
 def provision(plan: dict[str, Any], *, timeout_s: int = 120) -> ProvisionResult:
-    """Install pinned recipes into the current Lofri environment.
-
-    The caller must snapshot/approve policy; this function only executes the
-    already-approved recipes and verifies imports.
-    """
+    """Install only pinned, hash-verified recipes from the local lock file."""
     installed: list[str] = []
     skipped: list[str] = []
     logs: list[str] = []
+    lock = load_lock()
     for recipe in plan.get("install") or []:
         package = str(recipe.get("package") or "")
         version = str(recipe.get("version") or "")
         module = str(recipe.get("module") or "")
         if not package or not version or not module:
             return ProvisionResult(False, installed, skipped, "invalid recipe")
+        locked = lock.get(package)
+        if not isinstance(locked, dict):
+            return ProvisionResult(False, installed, skipped, f"not in lock: {package}")
+        if (
+            str(locked.get("version")) != version
+            or str(locked.get("module")) != module
+            or not str(locked.get("sha256") or "")
+        ):
+            return ProvisionResult(False, installed, skipped, f"lock mismatch: {package}")
         if module_available(module):
             skipped.append(package)
             continue
-        spec = f"{package}=={version}"
-        commands = [
-            ["uv", "pip", "install", "--python", sys.executable, spec],
-            [sys.executable, "-m", "pip", "install", spec],
-        ]
-        last_error = ""
-        for command in commands:
+        requirements_path = ""
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as requirements:
+            requirements.write(
+                f"{package}=={version} --hash=sha256:{locked['sha256']}\n"
+            )
+            requirements_path = requirements.name
+        try:
+            command = [
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                sys.executable,
+                "--no-deps",
+                "--require-hashes",
+                "-r",
+                requirements_path,
+            ]
             try:
                 result = subprocess.run(
                     command,
@@ -69,27 +99,32 @@ def provision(plan: dict[str, Any], *, timeout_s: int = 120) -> ProvisionResult:
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError) as exc:
-                last_error = f"{type(exc).__name__}: {exc}"
-                continue
-            logs.append(result.stdout)
-            logs.append(result.stderr)
-            if result.returncode == 0:
-                break
-            last_error = f"exit {result.returncode}: {result.stderr[-500:]}"
-        else:
-            return ProvisionResult(
-                False,
-                installed,
-                skipped,
-                f"failed to install {spec}: {last_error}",
-                "\n".join(logs),
-            )
+                return ProvisionResult(
+                    False,
+                    installed,
+                    skipped,
+                    f"provision command failed: {type(exc).__name__}: {exc}",
+                    "\n".join(logs),
+                )
+            logs.extend([result.stdout, result.stderr])
+            if result.returncode != 0:
+                return ProvisionResult(
+                    False,
+                    installed,
+                    skipped,
+                    f"hash-verified install failed for {package}: "
+                    f"{result.stderr[-500:]}",
+                    "\n".join(logs),
+                )
+        finally:
+            if requirements_path:
+                Path(requirements_path).unlink(missing_ok=True)
         if not module_available(module):
             return ProvisionResult(
                 False,
                 installed,
                 skipped,
-                f"installed {spec} but module {module} is not importable",
+                f"installed {package} but module {module} is not importable",
                 "\n".join(logs),
             )
         installed.append(package)

@@ -105,6 +105,19 @@ class RunManager:
             payload={"preflight": plan.as_dict()},
         )
         if plan.action == "provision":
+            policy = self.service.get_project_policy(thread_id)
+            allowed_provisioning = policy.get("allowed_provisioning")
+            if isinstance(allowed_provisioning, list):
+                denied = [
+                    str(item.get("package"))
+                    for item in plan.install
+                    if str(item.get("package")) not in allowed_provisioning
+                ]
+                if denied:
+                    raise CapabilityError(
+                        "provisioning blocked by project policy: "
+                        + ", ".join(denied)
+                    )
             if not self.settings.auto_provision:
                 raise CapabilityError(
                     f"capability preflight blocked: {plan.reason}; "

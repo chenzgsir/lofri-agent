@@ -19,16 +19,19 @@ def create_thread(
     budget_tokens: int = 200_000,
     max_wall_seconds: int = 1800,
     idempotency_key: str | None = None,
+    workspace_dir: str | None = None,
+    thread_id: str | None = None,
     now: str | None = None,
 ) -> str:
-    thread_id = new_id("th")
+    thread_id = thread_id or new_id("th")
     now = now or utcnow_iso()
     conn.execute(
         """
         INSERT INTO threads (
             id, project_id, title, status, priority, input_json,
-            budget_tokens, max_wall_seconds, idempotency_key, created_at, updated_at
-        ) VALUES (?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?)
+            budget_tokens, max_wall_seconds, idempotency_key,
+            workspace_dir, created_at, updated_at
+        ) VALUES (?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             thread_id,
@@ -39,6 +42,7 @@ def create_thread(
             budget_tokens,
             max_wall_seconds,
             idempotency_key,
+            workspace_dir,
             now,
             now,
         ),
@@ -53,7 +57,8 @@ def get_thread(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | None:
 def get_thread_with_project(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | None:
     return conn.execute(
         """
-        SELECT t.*, p.name AS project_name, p.workspace_dir AS workspace_dir
+        SELECT COALESCE(t.workspace_dir, p.workspace_dir) AS workspace_dir,
+               p.name AS project_name, t.*
         FROM threads t JOIN projects p ON p.id = t.project_id
         WHERE t.id = ?
         """,

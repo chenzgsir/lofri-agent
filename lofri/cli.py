@@ -189,6 +189,11 @@ def project_set(
         "--allow-command",
         help="Project shell command prefix allowed without approval (repeatable).",
     ),
+    allow_provision: list[str] = typer.Option(
+        [],
+        "--allow-provision",
+        help="Package allowed for hash-verified auto-provisioning (repeatable).",
+    ),
 ) -> None:
     """Set project sandbox/trust policy."""
     updates: dict[str, object] = {}
@@ -210,6 +215,8 @@ def project_set(
         updates["github_auto_fetch"] = github_auto_fetch
     if allow_command:
         updates["allowed_commands"] = allow_command
+    if allow_provision:
+        updates["allowed_provisioning"] = allow_provision
     if not updates:
         typer.echo("nothing to update")
         return
@@ -238,6 +245,11 @@ def submit(
     project: str = typer.Option(..., "--project", "-p", help="Project name."),
     input_text: str = typer.Option("", "--input", help="Goal text (defaults to title)."),
     priority: int = typer.Option(1, "--priority", help="Higher runs first."),
+    isolate_workspace: bool = typer.Option(
+        True,
+        "--isolate/--no-isolate",
+        help="Create an isolated workspace for this thread.",
+    ),
 ) -> None:
     """Submit a thread (task)."""
     with _service() as service:
@@ -246,6 +258,7 @@ def submit(
             title=title,
             goal=input_text or title,
             priority=priority,
+            isolate_workspace=isolate_workspace,
         )
         typer.echo(thread_id)
 

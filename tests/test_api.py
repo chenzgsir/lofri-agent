@@ -95,7 +95,7 @@ def test_projects_threads_and_llm(
 def test_run_thread_and_observe_result(
     api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
 ) -> None:
-    client, _settings, _service = api
+    client, _settings, service = api
     _create_project(client, tmp_path)
     thread_id = _create_thread(client)
 
@@ -120,7 +120,8 @@ def test_run_thread_and_observe_result(
     events = client.get(f"/api/v1/threads/{thread_id}/events").json()
     assert any(event["type"] == "llm.usage" for event in events)
 
-    artifact_text = (tmp_path / "workspace" / "hello.txt").read_text(encoding="utf-8")
+    workspace = service.get_thread(thread_id)["workspace_dir"]
+    artifact_text = (Path(str(workspace)) / "hello.txt").read_text(encoding="utf-8")
     assert "lofri agent" in artifact_text
 
     artifact = detail["artifacts"][0]

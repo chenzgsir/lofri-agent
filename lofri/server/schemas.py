@@ -30,6 +30,7 @@ class CreateThreadRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     goal: str = ""
     priority: int = Field(default=1, ge=0, le=9)
+    isolate_workspace: bool = True
 
 
 class PreflightRequest(BaseModel):

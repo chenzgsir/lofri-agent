@@ -32,15 +32,42 @@ class InstallRecipe:
     package: str
     version: str
     module: str
+    sha256: str = ""
 
     def as_dict(self) -> dict[str, str]:
-        return {"package": self.package, "version": self.version, "module": self.module}
+        return {
+            "package": self.package,
+            "version": self.version,
+            "module": self.module,
+            "sha256": self.sha256,
+        }
 
 
 _RECIPES: dict[str, list[InstallRecipe]] = {
-    "pptx": [InstallRecipe("python-pptx", "1.0.2", "pptx")],
-    "docx": [InstallRecipe("python-docx", "1.1.2", "docx")],
-    "xlsx": [InstallRecipe("openpyxl", "3.1.5", "openpyxl")],
+    "pptx": [
+        InstallRecipe(
+            "python-pptx",
+            "1.0.2",
+            "pptx",
+            "160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba",
+        )
+    ],
+    "docx": [
+        InstallRecipe(
+            "python-docx",
+            "1.1.2",
+            "docx",
+            "08c20d6058916fb19853fcf080f7f42b6270d89eac9fa5f8c15f691c0017fabe",
+        )
+    ],
+    "xlsx": [
+        InstallRecipe(
+            "openpyxl",
+            "3.1.5",
+            "openpyxl",
+            "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2",
+        )
+    ],
 }
 _MODULE_FOR_PACKAGE = {
     "python-pptx": "pptx",

@@ -37,7 +37,7 @@ def test_pptx_without_tool_is_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
     assert plan.fallback
 
 
-def test_run_manager_blocks_missing_pptx(
+def test_run_manager_blocks_when_auto_provision_disabled(
     service, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("lofri.service.capabilities._probe", lambda _name: False)
@@ -51,3 +51,22 @@ def test_run_manager_blocks_missing_pptx(
     manager = RunManager(service, disabled)
     with pytest.raises(CapabilityError):
         manager.start(thread_id, RunRequest(mode="agent", max_steps=8))
+
+
+def test_project_policy_can_deny_provisioning(
+    service, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("lofri.service.capabilities._probe", lambda _name: False)
+    service.ensure_project("preflight", settings.workspaces_dir / "preflight")
+    service.update_project_policy(
+        "preflight", {"allowed_provisioning": ["python-docx"]}
+    )
+    thread_id = service.create_thread(
+        project_name="preflight",
+        title="ppt",
+        goal="Create a 5-slide pptx deck about Lofri.",
+    )
+    manager = RunManager(service, settings)
+    with pytest.raises(CapabilityError, match="project policy"):
+        manager.start(thread_id, RunRequest(mode="agent", max_steps=8))
+

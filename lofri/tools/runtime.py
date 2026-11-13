@@ -11,6 +11,7 @@ from lofri.errors import LofriError
 from lofri.sandbox import SandboxUnavailable, resolve_sandbox
 from lofri.service.goal_scope import goal_paths, is_restricted
 from lofri.service.thread_service import ThreadService
+from lofri.tools import office
 
 MAX_READ_BYTES = 64 * 1024
 MAX_WRITE_BYTES = 256 * 1024
@@ -195,6 +196,93 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     },
                 },
                 "required": ["verdict", "summary", "comments"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "slides_create",
+            "description": "Create a PPTX deck directly; one tool call, no shell or pip.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative .pptx path."},
+                    "title": {"type": "string"},
+                    "slides": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string"},
+                                "bullets": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                },
+                            },
+                            "required": ["title"],
+                        },
+                    },
+                },
+                "required": ["path", "title", "slides"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "doc_create",
+            "description": "Create a DOCX document directly; one tool call.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "title": {"type": "string"},
+                    "sections": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "heading": {"type": "string"},
+                                "body": {"type": "string"},
+                            },
+                        },
+                    },
+                },
+                "required": ["path", "title", "sections"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "sheet_create",
+            "description": "Create an XLSX workbook directly; one tool call.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "sheets": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "rows": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "array",
+                                        "items": {},
+                                    },
+                                },
+                            },
+                            "required": ["name"],
+                        },
+                    },
+                },
+                "required": ["path", "sheets"],
             },
         },
     },
@@ -546,6 +634,39 @@ def execute_tool(
             "replacements": 1,
             "bytes": len(encoded),
             "artifact_id": artifact_id,
+        }
+
+    if name in {"slides_create", "doc_create", "sheet_create"}:
+        path = str(args.get("path", ""))
+        _enforce_goal_path(service, thread_id, path)
+        target = _resolve(workspace, path)
+        relative = target.relative_to(workspace).as_posix()
+        try:
+            if name == "slides_create":
+                data, meta = office.create_slides(
+                    title=str(args.get("title", "")),
+                    slides=list(args.get("slides") or []),
+                )
+            elif name == "doc_create":
+                data, meta = office.create_document(
+                    title=str(args.get("title", "")),
+                    sections=list(args.get("sections") or []),
+                )
+            else:
+                data, meta = office.create_workbook(
+                    sheets=list(args.get("sheets") or [])
+                )
+        except office.OfficeError as exc:
+            raise ToolError(str(exc)) from exc
+        artifact_id = service.write_artifact_bytes_at(
+            thread_id, step_id, relative, data
+        )
+        return {
+            "ok": True,
+            "path": relative,
+            "bytes": len(data),
+            "artifact_id": artifact_id,
+            **meta,
         }
 
     if name == "shell_exec":

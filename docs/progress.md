@@ -6,12 +6,13 @@
 
 **已完成**
 
-- `project_env.py`：`<LOFRI_HOME>/envs/<project>` venv，按 lock digest 复用。
-- provisioning 支持 `--python <project env python>`；lock 覆盖 Office 直接/传递依赖。
+- 独立 Office capability 项目：`lofri/capabilities/office/{pyproject.toml,uv.lock}`。
+- provisioning 改为 `uv sync --project ... --frozen` 到 project env；不再维护手写单平台 hash JSON。
+- `project_env.py`：`<LOFRI_HOME>/envs/<project>` venv，按 uv.lock digest 复用。
 - `office_worker.py`：Office 工具在 project env Python 中生成文件。
 - `shell_exec` 注入 project env `PATH/VIRTUAL_ENV`。
 - 默认 per-thread workspace + per-project env；Office 实测：
-  - PPT **6 steps / 6,570 tokens / 0 审批 / 3 slides**
+  - PPT **6 steps / 6,512 tokens / 0 审批 / 3 slides**
   - DOCX 6 steps / 36,669 bytes
   - XLSX 4 steps / 4,882 bytes
   - shell `sys.prefix` = project env

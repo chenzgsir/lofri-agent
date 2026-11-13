@@ -95,13 +95,17 @@ preflight_task(goal)
 
 ### 4.2 Provisioning 规则
 
-- 只安装 lock 中的 package/version/module/sha256；lock 不匹配 → 拒绝。
-- 安装命令：`uv pip install --no-deps --require-hashes -r <temp requirements>`。
+- 能力项目：[lofri/capabilities/office/pyproject.toml](lofri/capabilities/office/pyproject.toml) + [uv.lock](lofri/capabilities/office/uv.lock)
+- 安装：
+  ```text
+  UV_PROJECT_ENVIRONMENT=<project env> uv sync --project lofri/capabilities/office --frozen --no-dev
+  ```
+- `uv.lock` 负责跨平台 wheel/hash/marker 选择；不再维护手写单平台 hash JSON。
 - **项目级环境**：`<LOFRI_HOME>/envs/<project>/`，同一 Project 的 Thread 共享。
-- 安装后立即在该 env Python 中 import 验证；失败 → fallback/block。
-- 项目策略 `allowed_provisioning` 可限制包；为空列表即禁止自动安装。
+- 安装后在该 env Python 中 import 验证；失败 → fallback/block。
+- 项目策略 `allowed_provisioning` 限制直接能力包；为空列表即禁止自动安装。
 - `LOFRI_AUTO_PROVISION=0` 可全局关闭。
-- `shell_exec` 已注入 project env 的 `PATH` / `VIRTUAL_ENV`，`python` 解析到项目 venv。
+- `shell_exec` 已注入 project env 的 `PATH` / `VIRTUAL_ENV`。
 
 ### 4.3 专用 Office 工具
 

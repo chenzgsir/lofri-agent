@@ -139,9 +139,10 @@ status_after_recover: PENDING
 | PPT 新任务 | run + `slides_create` | **6 steps / 6,966 tokens / 0 审批 / 5 slides** |
 | PPT 旧任务 | provision + 脚本 | 40 steps / 187k，作为成本对照 |
 
-- lock/hash/allowlist：`provisioning.lock.json` + 项目 `allowed_provisioning`；
+- lock：`lofri/capabilities/office/uv.lock`（universal lock，uv 选择平台 wheel/hash）；
+- 项目策略 `allowed_provisioning` 限制直接能力包；
 - 专用 Office 工具把 PPT 从 40 steps 降到 6 steps；
-- 默认 workspace 隔离已生效，项目目录未被污染。
+- 默认 workspace 隔离 + project env 已生效，项目目录未被污染。
 
 ## 9. 建议优先级
 

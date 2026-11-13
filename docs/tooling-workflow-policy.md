@@ -73,21 +73,33 @@
 ```text
 preflight_task(goal)
   ├─ fast     : general/code + tools available → run, 12 steps
-  ├─ standard : research/docx/pptx → run 或 block, 24 steps
+  ├─ standard : research/docx/pptx → run 或 provision, 24 steps
   └─ deep     : multi-file/complex → run, 40 steps
 ```
 
 - API：`POST /api/v1/preflight {goal}`
 - CLI：`uv run lofri preflight "<goal>"`
-- RunManager：创建 run 前执行 preflight；缺能力直接 400，不启动 Worker；
+- RunManager：创建 run 前执行 preflight；
+  - 缺能力且有 pinned recipe → **自动 provision**（安装 + import 验证）；
+  - provision 失败或无 recipe → 400，不启动 Worker；
 - 复杂任务自动提高 recommended max steps；
-- 每次 preflight 写 `preflight` 事件。
+- 每次 preflight / provision 写事件。
 
 ### 验证结果
 
-| 简单：create `docs/preflight-simple.md` | `fast`, 12 steps | 实际运行 preflight 后 COMPLETED，8 steps / 7.8k |
-| 复杂：T1 multi-file package | `deep`, 40 steps | T1 运行于 preflight 之前；用其 goal 验证 plan 为 deep/40，实际 35 steps / 15 tests passed |
-| 新任务：5-slide pptx | `standard`, `action=block`, missing `python-pptx` | 实际运行 preflight 后 400，0 steps，无 Worker 启动，fallback=Markdown/HTML |
+| 任务 | preflight | 结果 |
+| --- | --- | --- |
+| 简单：create `docs/preflight-simple.md` | `fast`, 12 steps | COMPLETED，8 steps / 7.8k，产物正确 |
+| 复杂：T1 multi-file package | `deep`, 40 steps | T1 运行于 preflight 之前；其 goal plan 为 deep/40，实际 35 steps / 15 tests |
+| 新任务：5-slide pptx | `provision`（缺 python-pptx） | provision 安装成功 → Worker 生成 5 页 `.pptx`，python-pptx 验证 slides=5 |
+
+### 4.2 Provisioning 规则
+
+- 只安装 **pinned recipe**：`python-pptx==1.0.2` / `python-docx==1.1.2` / `openpyxl==3.1.5`。
+- 安装目标：当前 Lofri runtime 环境；Executor 不执行 pip。
+- 安装后立即 import 验证；失败 → fallback/block。
+- `LOFRI_AUTO_PROVISION=0` 可关闭自动安装。
+- 当前是 runtime 级安装，尚未做到 per-project venv/container；这是下一步。
 
 
 ## 5. 反例

@@ -156,6 +156,9 @@ def test_issue_comment_uses_same_thread(
     assert second["ticket_id"] == first["ticket_id"]
     triggers = sa.list_triggers(first["thread_id"])
     assert len(triggers) == 2
+    router = RouterEngine(service.db, sa)
+    inputs = router.list_inputs(str(first["ticket_id"]))
+    assert inputs and inputs[-1]["trigger_id"] == second["trigger_id"]
 
 
 def test_pull_request_review_comment_creates_ticket(

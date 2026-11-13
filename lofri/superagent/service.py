@@ -696,6 +696,19 @@ class SuperagentService:
                     "executor_thread_id": executor_thread_id,
                 },
             )
+            for item in repo_router.list_inputs(conn, ticket_id):
+                if item["delivered_at"]:
+                    continue
+                repo_router.enqueue_effect(
+                    conn,
+                    kind="delivery",
+                    key=f"input:{item['id']}",
+                    payload={
+                        "ticket_id": ticket_id,
+                        "trigger_id": item["trigger_id"] or "",
+                        "input_id": str(item["id"]),
+                    },
+                )
         return {
             "assignment_id": assignment_id,
             "executor_thread_id": executor_thread_id,
@@ -895,7 +908,14 @@ class SuperagentService:
                     input_value = json.loads(str(thread["input_json"] or "{}"))
                     if isinstance(input_value, dict):
                         goal = str(input_value.get("goal") or "")
-                audit = audit_workspace(goal, Path(str(thread["workspace_dir"])))
+                audit = audit_workspace(
+                    goal,
+                    Path(str(thread["workspace_dir"])),
+                    [
+                        str(row["rel_path"] or row["name"])
+                        for row in self.threads.list_artifacts(executor_thread_id)
+                    ],
+                )
                 payload = {"workspace_audit": audit}
                 raw_unexpected = audit.get("unexpected") or []
                 unexpected = (

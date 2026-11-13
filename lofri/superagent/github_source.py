@@ -182,6 +182,11 @@ def handle_github_event(
         ticket_id = str(existing_ticket["id"])
         if existing_ticket["state"] == "ended":
             service.resume_ticket(ticket_id, actor=actor)
+        RouterEngine(service.db, service).create_input(
+            ticket_id,
+            trigger_id=trigger_id,
+            payload={"body": body, "title": title, "follow_up": True},
+        )
     else:
         router = RouterEngine(service.db, service)
         try:

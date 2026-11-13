@@ -7,6 +7,33 @@ from pathlib import Path
 
 from lofri.service.goal_scope import goal_paths, is_restricted
 
+_IGNORED_PARTS = {
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    ".venv",
+    "node_modules",
+    "dist",
+    "build",
+}
+
+
+def _normalize(path: str) -> str:
+    normalized = path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
+
+
+def _is_generated(path: str) -> bool:
+    parts = path.split("/")
+    return (
+        any(part in _IGNORED_PARTS for part in parts)
+        or path.endswith(".pyc")
+        or path.endswith(".pyo")
+    )
+
 
 def changed_paths(workspace: Path) -> list[str] | None:
     """Return git status paths, or None when the workspace is not a git worktree."""
@@ -29,14 +56,24 @@ def changed_paths(workspace: Path) -> list[str] | None:
         raw = line[3:].strip()
         if " -> " in raw:
             raw = raw.split(" -> ", 1)[1]
-        paths.append(raw.replace("\\", "/").lstrip("./"))
+        normalized = _normalize(raw)
+        if not _is_generated(normalized):
+            paths.append(normalized)
     return sorted(set(paths))
 
 
-def audit_workspace(goal: str, workspace: Path) -> dict[str, object]:
+def audit_workspace(
+    goal: str, workspace: Path, artifacts: list[str] | None = None
+) -> dict[str, object]:
     changed = changed_paths(workspace)
+    artifact_paths = [
+        _normalize(path)
+        for path in (artifacts or [])
+        if path and not _is_generated(_normalize(path))
+    ]
+    observed = sorted(set((changed or []) + artifact_paths))
     expected = goal_paths(goal)
-    if changed is None:
+    if changed is None and not artifact_paths:
         return {
             "available": False,
             "restricted": is_restricted(goal),
@@ -46,7 +83,7 @@ def audit_workspace(goal: str, workspace: Path) -> dict[str, object]:
         }
     unexpected = [
         path
-        for path in changed
+        for path in observed
         if expected
         and not any(
             path == item or path.startswith(item.rstrip("/") + "/")
@@ -57,6 +94,6 @@ def audit_workspace(goal: str, workspace: Path) -> dict[str, object]:
         "available": True,
         "restricted": is_restricted(goal),
         "expected": expected,
-        "changed": changed,
+        "changed": observed,
         "unexpected": unexpected,
     }

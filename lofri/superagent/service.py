@@ -900,6 +900,12 @@ class SuperagentService:
         kind = "ready" if status == "COMPLETED" else "failed"
         payload: dict[str, Any] = {}
         question: str | None = None
+        if status == "SUSPENDED":
+            kind = "blocked"
+            question = (
+                "Executor reached its step budget and was suspended; "
+                "review the artifacts and resume or retry."
+            )
         if status == "COMPLETED":
             thread = self.threads.get_thread(executor_thread_id)
             if thread is not None:

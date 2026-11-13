@@ -73,6 +73,22 @@ def _policy_capabilities(policy: dict[str, Any]) -> frozenset[str]:
     return frozenset(str(item) for item in raw)
 
 
+def _policy_allowed_commands(policy: dict[str, Any]) -> list[str]:
+    raw = policy.get("allowed_commands")
+    if not isinstance(raw, list):
+        return []
+    return [str(item).strip() for item in raw if str(item).strip()]
+
+
+def _allowed_command(command: str, policy: dict[str, Any]) -> bool:
+    if any(char in command for char in ";&|><`"):
+        return False
+    for allowed in _policy_allowed_commands(policy):
+        if command == allowed or command.startswith(allowed + " "):
+            return True
+    return False
+
+
 def _deny(reason: str, risk: str) -> ToolDecision:
     return ToolDecision(kind="deny", risk=risk, reason=reason)
 
@@ -106,6 +122,10 @@ def evaluate(tool: str, args: dict[str, Any], policy: dict[str, Any] | None = No
         for pattern in _DANGEROUS_PATTERNS:
             if pattern.search(command):
                 return _deny("command matches deny-list", risk)
+        if _allowed_command(command, policy):
+            return ToolDecision(
+                kind="allow", risk="test", reason="project allowed command"
+            )
         return ToolDecision(kind="approval", risk=risk, reason="shell command requires approval")
 
     if tool == "git":

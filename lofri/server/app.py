@@ -624,11 +624,27 @@ def create_app(
     def superagent_passes() -> dict[str, Any]:
         return {"results": _effect_runner().run_due()}
 
+    def _recovery_tick() -> list[str]:
+        recovered = thread_service.recover(force=False)
+        for thread_id in recovered:
+            try:
+                run_manager.start(
+                    thread_id,
+                    RunRequest(mode="agent", max_steps=32),
+                )
+            except Exception:
+                continue
+        return recovered
+
     pass_runner = PassRunner(lambda: _effect_runner().run_due(), interval_s=1.0)
+    recovery_runner = PassRunner(_recovery_tick, interval_s=15.0)
     app.state.pass_runner = pass_runner
+    app.state.recovery_runner = recovery_runner
     if enable_passes:
         app.router.add_event_handler("startup", pass_runner.start)
+        app.router.add_event_handler("startup", recovery_runner.start)
         app.router.add_event_handler("shutdown", pass_runner.stop)
+        app.router.add_event_handler("shutdown", recovery_runner.stop)
 
     @api.get("/superagent/router")
     def superagent_router() -> dict[str, Any]:

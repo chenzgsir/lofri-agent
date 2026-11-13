@@ -4,6 +4,7 @@ from lofri.service.command_risk import (
     classify_command,
     is_safe_read_only_command,
 )
+from lofri.service.policy import evaluate
 
 
 def test_destructive_commands() -> None:
@@ -38,6 +39,16 @@ def test_safe_read_only_auto_approval() -> None:
     assert is_safe_read_only_command("cat .env") is False
     assert is_safe_read_only_command("stat C:\\Users\\me\\secret") is False
     assert is_safe_read_only_command("ls ..\\secret") is False
+
+
+def test_project_allowed_command_skips_approval() -> None:
+    policy = {"allowed_commands": ["python -m pytest"]}
+    assert evaluate("shell_exec", {"command": "python -m pytest -q"}, policy).kind == "allow"
+    assert (
+        evaluate("shell_exec", {"command": "python -m pytest -q && rm -rf x"}, policy).kind
+        != "allow"
+    )
+    assert evaluate("shell_exec", {"command": "echo hi"}, policy).kind == "approval"
 
 
 def test_unknown_is_not_safe() -> None:

@@ -184,8 +184,11 @@ def run_agent(session: ChildSession, args: argparse.Namespace) -> int:
         if not message.get("tool_calls"):
             return _finish(session, str(message.get("content") or ""))
 
-    session.call("thread.fail", {"error": f"max steps exceeded ({max_steps})"})
-    session.say({"t": "bye", "status": "failed"})
+    session.call(
+        "thread.suspend",
+        {"reason": f"max steps reached ({max_steps}); artifacts kept for resume"},
+    )
+    session.say({"t": "bye", "status": "suspended"})
     return EXIT_OK
 
 

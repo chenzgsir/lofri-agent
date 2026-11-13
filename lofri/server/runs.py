@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from lofri.config import Settings
 from lofri.errors import ConflictError, LofriError, NotFoundError
@@ -13,6 +15,7 @@ from lofri.llm.client import LLMClient, build_llm
 from lofri.runner.supervisor import WorkerSupervisor
 from lofri.server.schemas import RunRequest
 from lofri.service.thread_service import ThreadService
+from lofri.service.workspace_audit import audit_workspace
 from lofri.timeutil import utcnow_iso
 
 LlmFactory = Callable[[Settings], LLMClient]
@@ -81,6 +84,9 @@ class RunManager:
         thread = self.service.get_thread(thread_id)
         if thread is None:
             raise NotFoundError(f"thread not found: {thread_id}")
+        if str(thread["status"]) == "SUSPENDED":
+            self.service.transition(thread_id, "resume", actor="web")
+            thread = self.service.get_thread(thread_id)
         with self._lock:
             existing = self._runs.get(thread_id)
             if existing is not None and existing.state == "running":
@@ -134,7 +140,12 @@ class RunManager:
             with self._lock:
                 self._supervisors[record.thread_id] = supervisor
             status = supervisor.run()
-            record.state = "waiting_approval" if status == "WAITING_APPROVAL" else "completed"
+            if status == "WAITING_APPROVAL":
+                record.state = "waiting_approval"
+            elif status == "SUSPENDED":
+                record.state = "suspended"
+            else:
+                record.state = "completed"
         except LofriError as exc:
             record.state = "error"
             record.error = f"{type(exc).__name__}: {exc}"
@@ -145,7 +156,40 @@ class RunManager:
             record.finished_at = utcnow_iso()
             with self._lock:
                 self._supervisors.pop(record.thread_id, None)
+            self._audit_workspace(record)
             self._report_superagent(record)
+
+    def _audit_workspace(self, record: RunRecord) -> None:
+        """Record changed files against the goal for every Web Thread."""
+        try:
+            from lofri.events.models import EventType
+
+            thread = self.service.get_thread(record.thread_id)
+            if thread is None:
+                return
+            try:
+                input_value = json.loads(str(thread["input_json"] or "{}"))
+            except (TypeError, ValueError):
+                input_value = {}
+            goal = str(input_value.get("goal") or "") if isinstance(input_value, dict) else ""
+            audit = audit_workspace(
+                goal,
+                Path(str(thread["workspace_dir"])),
+                [
+                    str(row["rel_path"] or row["name"])
+                    for row in self.service.list_artifacts(record.thread_id)
+                ],
+            )
+            if audit.get("available"):
+                self.service.append_event(
+                    record.thread_id,
+                    EventType.WORKSPACE_AUDIT,
+                    actor="supervisor",
+                    payload={"workspace_audit": audit},
+                )
+        except Exception:
+            # Auditing must never mask the Executor result.
+            return
 
     def _report_superagent(self, record: RunRecord) -> None:
         """Bridge terminal Executor Sessions back to their Superagent Assignment."""
@@ -156,7 +200,7 @@ class RunManager:
             if thread is None:
                 return
             status = str(thread["status"])
-            if status not in {"COMPLETED", "FAILED", "CANCELLED"}:
+            if status not in {"COMPLETED", "FAILED", "CANCELLED", "SUSPENDED"}:
                 return
             summary = record.error or str(thread["summary"] or "") or status
             SuperagentService(self.service.db, self.service).report_executor(

@@ -326,6 +326,21 @@ class ThreadService:
             )
         return target
 
+    def suspend(self, thread_id: str, reason: str, *, actor: str = "worker") -> str:
+        """Park a running thread for later resume instead of failing it."""
+        target = self.transition(
+            thread_id, "suspend", actor=actor, extra={"summary": reason}
+        )
+        with self.db.transaction() as conn:
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.THREAD_SUSPENDED,
+                actor=actor,
+                payload={"reason": reason},
+            )
+        return target
+
     def recover(self, *, force: bool = False) -> list[str]:
         from lofri.scheduler.recovery import recover
 

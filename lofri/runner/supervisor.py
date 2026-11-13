@@ -182,10 +182,10 @@ class WorkerSupervisor:
         if self._exit_code != 0:
             raise WorkerCrashed(self._exit_code or -1, "\n".join(self._stderr))
         thread = self.service.get_thread(self.thread_id)
-        if thread is None or thread["status"] != "COMPLETED":
+        if thread is None or thread["status"] not in {"COMPLETED", "SUSPENDED"}:
             status_text = thread["status"] if thread is not None else "missing"
             raise WorkerError(f"worker exited without completing the thread (status={status_text})")
-        return "COMPLETED"
+        return str(thread["status"])
 
     def _start_mcp(self) -> None:
         configs = load_mcp_config(self.settings.home)
@@ -539,6 +539,13 @@ class WorkerSupervisor:
         if method == "thread.fail":
             status = self.service.fail(
                 self.thread_id, str(params.get("error", "worker failed")), actor="worker"
+            )
+            return {"status": status}
+        if method == "thread.suspend":
+            status = self.service.suspend(
+                self.thread_id,
+                str(params.get("reason", "suspended by worker")),
+                actor="worker",
             )
             return {"status": status}
         raise RpcError(f"unknown RPC method: {method}")

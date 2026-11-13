@@ -183,6 +183,11 @@ def project_set(
         "--github-auto-fetch/--no-github-auto-fetch",
         help="Fetch PR base/head refs before webhook-triggered reviews.",
     ),
+    allow_command: list[str] = typer.Option(
+        [],
+        "--allow-command",
+        help="Project shell command prefix allowed without approval (repeatable).",
+    ),
 ) -> None:
     """Set project sandbox/trust policy."""
     updates: dict[str, object] = {}
@@ -202,6 +207,8 @@ def project_set(
         updates["github_repo"] = github_repo
     if github_auto_fetch is not None:
         updates["github_auto_fetch"] = github_auto_fetch
+    if allow_command:
+        updates["allowed_commands"] = allow_command
     if not updates:
         typer.echo("nothing to update")
         return

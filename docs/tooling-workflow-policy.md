@@ -97,9 +97,11 @@ preflight_task(goal)
 
 - 只安装 lock 中的 package/version/module/sha256；lock 不匹配 → 拒绝。
 - 安装命令：`uv pip install --no-deps --require-hashes -r <temp requirements>`。
-- 安装后立即 import 验证；失败 → fallback/block。
+- **项目级环境**：`<LOFRI_HOME>/envs/<project>/`，同一 Project 的 Thread 共享。
+- 安装后立即在该 env Python 中 import 验证；失败 → fallback/block。
 - 项目策略 `allowed_provisioning` 可限制包；为空列表即禁止自动安装。
 - `LOFRI_AUTO_PROVISION=0` 可全局关闭。
+- 当前 shell_exec 仍使用 Lofri runtime 环境；Office 工具已使用项目 env。
 
 ### 4.3 专用 Office 工具
 
@@ -109,20 +111,23 @@ Worker 不再需要写 Python/pip；新增原生工具：
 - `doc_create(path, title, sections)` → `.docx`
 - `sheet_create(path, sheets)` → `.xlsx`
 
-实测对比：
+工具的实际生成由 **project env Python** 运行 `office_worker.py`，父进程只记录 artifact。
+
+实测：
 
 ```text
 旧：python 脚本 + pip 尝试 + 多次审批 → 40 steps / 187k
-新：slides_create → 6 steps / 6,966 tokens / 0 审批
+新：slides_create → 6 steps / 6,570 tokens / 0 审批
 ```
 
 ### 4.4 默认隔离
 
 - API/UI/CLI 新建 Thread 默认 `isolate_workspace=true`。
-- 项目 workspace 是 git repo → `git worktree`；否则复制项目 workspace。
-- 隔离目录：`<project_parent>/.lofri-threads/<thread_id>`。
+- Project 是 git repo → `git worktree`；否则复制 workspace。
+- workspace：`<project_parent>/.lofri-threads/<thread_id>`
+- 依赖环境：`<LOFRI_HOME>/envs/<project>/`
 - 内部 Superagent 继续使用自己的 ticket worktree。
-- 旧 Thread 的 `workspace_dir=NULL` 继续使用项目 workspace，向后兼容。
+- 旧 Thread 的 `workspace_dir=NULL` 继续使用项目 workspace。
 
 ### 4.5 验证结果
 
@@ -131,7 +136,7 @@ Worker 不再需要写 Python/pip；新增原生工具：
 | 简单 | fast | 8 steps |
 | 复杂 T1 | deep / 40 | 35 steps / 15 tests |
 | PPT（旧） | provision + 脚本 | 40 steps / 187k |
-| PPT（新 Office 工具） | run + `slides_create` | **6 steps / 6,966 tokens / 0 审批 / 5 slides** |
+| PPT（新 Office 工具 + 项目 env） | run + `slides_create` | **6 steps / 6,570 tokens / 0 审批 / 3 slides** |
 
 
 ## 5. 反例

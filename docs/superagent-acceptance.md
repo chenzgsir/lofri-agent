@@ -1,6 +1,6 @@
 # Superagent 验收指南
 
-> 当前版本：schema v7 / 197 tests（2026-11-13）
+> 当前版本：schema v8 / 197 tests（2026-11-13）
 
 ## 启动
 

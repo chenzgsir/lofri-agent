@@ -60,6 +60,9 @@
 | provision Thread | `th_01M79DMGGVT0ZF3P7W7JKSQ3AP`：40 steps / 187k，5 slides |
 | **新 Office 工具** | `th_01M79F6KQ964HEB7Z9WNDQC0AE`：6 steps / 6,966 tokens / 0 审批 / 5 slides |
 | **项目 env 隔离** | `th_01M79GJZS7KJSVFC9R50SVXQ97`：6 steps / 6,570 tokens / 3 slides；env=`<HOME>/envs/general-validation` |
+| DOCX（项目 env） | `th_01M79P5K...`：6 steps / 6,448 tokens / 36,669 bytes |
+| XLSX（项目 env） | `th_01M79P7E...`：4 steps / 4,167 tokens / 4,882 bytes |
+| shell env | `python -c "print(sys.prefix)"` → `<HOME>/envs/general-validation` |
 | 产物 | 隔离 workspace 下 `slides/env2-deck.pptx`；项目 workspace 不存在该文件 |
 
 ## 5. 子会话管理

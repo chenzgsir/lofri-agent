@@ -9,8 +9,12 @@
 - `project_env.py`：`<LOFRI_HOME>/envs/<project>` venv，按 lock digest 复用。
 - provisioning 支持 `--python <project env python>`；lock 覆盖 Office 直接/传递依赖。
 - `office_worker.py`：Office 工具在 project env Python 中生成文件。
+- `shell_exec` 注入 project env `PATH/VIRTUAL_ENV`。
 - 默认 per-thread workspace + per-project env；Office 实测：
-  - **6 steps / 6,570 tokens / 0 审批 / 3 slides**
+  - PPT **6 steps / 6,570 tokens / 0 审批 / 3 slides**
+  - DOCX 6 steps / 36,669 bytes
+  - XLSX 4 steps / 4,882 bytes
+  - shell `sys.prefix` = project env
   - 项目 workspace 无污染。
 - schema **v8**；全量 **197 passed**。
 - 详见 [docs/tooling-workflow-policy.md](./tooling-workflow-policy.md)。

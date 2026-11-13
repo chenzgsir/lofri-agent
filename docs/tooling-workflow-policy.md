@@ -101,7 +101,7 @@ preflight_task(goal)
 - 安装后立即在该 env Python 中 import 验证；失败 → fallback/block。
 - 项目策略 `allowed_provisioning` 可限制包；为空列表即禁止自动安装。
 - `LOFRI_AUTO_PROVISION=0` 可全局关闭。
-- 当前 shell_exec 仍使用 Lofri runtime 环境；Office 工具已使用项目 env。
+- `shell_exec` 已注入 project env 的 `PATH` / `VIRTUAL_ENV`，`python` 解析到项目 venv。
 
 ### 4.3 专用 Office 工具
 
@@ -137,6 +137,9 @@ Worker 不再需要写 Python/pip；新增原生工具：
 | 复杂 T1 | deep / 40 | 35 steps / 15 tests |
 | PPT（旧） | provision + 脚本 | 40 steps / 187k |
 | PPT（新 Office 工具 + 项目 env） | run + `slides_create` | **6 steps / 6,570 tokens / 0 审批 / 3 slides** |
+| DOCX（项目 env） | run + `doc_create` | 6 steps / 6,448 tokens / 36,669 bytes |
+| XLSX（项目 env） | run + `sheet_create` | 4 steps / 4,167 tokens / 4,882 bytes |
+| shell env | project env | `python sys.prefix` = `<HOME>/envs/general-validation` |
 
 
 ## 5. 反例

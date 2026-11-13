@@ -12,7 +12,7 @@
 | --- | --- |
 | `ruff check .` | PASS |
 | `mypy lofri` | PASS |
-| `pytest -q` | **187 passed** |
+| `pytest -q` | **189 passed** |
 | `lofri selfcheck`（`.ui-home`） | 全部 PASS（database/journal/llm/sandbox/mcp/webhook/ui） |
 | `cd web && pnpm build` | PASS |
 | UI 路由 `/`、`/threads`、`/approvals`、`/superagent`、`/review`、`/projects`、`/models` | 200 |

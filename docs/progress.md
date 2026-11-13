@@ -2,6 +2,23 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-13 · 通用任务修复 2–5
+
+**已完成**
+
+- 预算耗尽 → `SUSPENDED`（可 resume），不再 FAILED。
+- Web Thread 完成时写 `workspace.audit` 事件。
+- 项目级 `allowed_commands`（opt-in，免审批）。
+- 15s recovery runner：recover 过期 lease 并重启 Thread。
+- 全量 **189 passed**；ruff/mypy 全绿。
+- 详见 [docs/general-task-validation.md](./general-task-validation.md)、[docs/tooling-workflow-policy.md](./tooling-workflow-policy.md)。
+
+**未完成**
+
+- 默认 per-thread workspace 隔离（共享代码工作区是有意设计）。
+- Office/PPT 能力。
+- 自动 preflight/capability registry。
+
 ## 2026-11-13 · 通用任务验证
 
 **已完成**

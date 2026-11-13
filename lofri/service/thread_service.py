@@ -298,7 +298,7 @@ class ThreadService:
                 actor=actor,
                 payload=payload,
             )
-            if set_ended:
+            if set_ended or target == "SUSPENDED":
                 repo_leases.release(conn, repo_leases.thread_resource(thread_id))
         return target
 

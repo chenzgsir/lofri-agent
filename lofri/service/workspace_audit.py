@@ -37,9 +37,19 @@ def _is_generated(path: str) -> bool:
 
 def changed_paths(workspace: Path) -> list[str] | None:
     """Return git status paths, or None when the workspace is not a git worktree."""
+    resolved = workspace.resolve()
     try:
+        top = subprocess.run(
+            ["git", "-C", str(resolved), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if top.returncode != 0 or Path(top.stdout.strip()).resolve() != resolved:
+            return None
         result = subprocess.run(
-            ["git", "-C", str(workspace), "status", "--porcelain"],
+            ["git", "-C", str(resolved), "status", "--porcelain"],
             capture_output=True,
             text=True,
             timeout=10,

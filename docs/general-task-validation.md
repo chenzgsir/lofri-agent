@@ -4,7 +4,7 @@
 **代码**：`3c09dd6` + 本轮修复  
 **环境**：Windows / schema v6 / `general-validation` 项目  
 **LLM**：opencode-go / deepseek-v4.1-flash  
-**质量门**：187 tests / ruff / mypy 全绿
+**质量门**：189 tests / ruff / mypy 全绿
 
 ## 1. 编码任务 T1
 
@@ -42,12 +42,13 @@
 | 指标 | 结果 |
 | --- | --- |
 | Thread | `th_01M79A7P9NBR070FD6SNJAYM85` |
-| 状态 | **FAILED（max steps exceeded 20）** |
+| 状态（旧逻辑） | **FAILED（max steps exceeded 20）** |
+| 新逻辑验证 | budget smoke：SUSPENDED → resume → COMPLETED |
 | 步数 / tokens | 21 steps / 93,623 |
 | 产物 | `docs/product-brief.md` = 1,750 words，结构完整 |
 | 根目录副本 | `product-brief.md` 也存在 |
 
-**关键问题**：文档已经写完，但 step budget 耗尽后 Thread 被标 FAILED，没有 finish；用户看到失败，实际产物可用。
+**关键问题**：文档已经写完，但 step budget 耗尽后 Thread 被标 FAILED，没有 finish；用户看到失败，实际产物可用。**现已改为 SUSPENDED**，允许 resume；live budget smoke 验证通过。
 
 ## 4. PPT 任务 T4
 
@@ -67,7 +68,7 @@
 
 - T2 与 T3 同时 RUNNING，同一 `general-validation` 项目、同一 workspace。
 - 两个 Thread 各自独立状态/步骤/审批；**没有独立 workspace 隔离**。
-- 根目录重复文件说明共享 workspace 会放大产物污染。
+- 隔离：**未做默认隔离**；审计事件已覆盖 Web Thread；共享 workspace 仍是已知限制。
 - Superagent 的 Executor 使用 per-ticket worktree，隔离性更好。
 
 ## 6. 路由
@@ -110,12 +111,23 @@ status_after_recover: PENDING
 
 ## 8.1 核心发现
 
-1. **max steps 失败但产物完成**：T3 已写出 1,750 words 文档，仍被标 FAILED；需要“续跑/待审核”语义。
+1. **max steps 失败但产物完成**：T3 已写出 1,750 words 文档，仍被标 FAILED；现已改为 **SUSPENDED + 可 resume**，不再直接失败。
 2. **Office 任务不可用**：T4 无 `.pptx`，worker 反复尝试 pip install；应给模型明确能力边界或内置 Office 工具。
-3. **共享 workspace**：T2/T3 并发同项目，都写 root duplicate；Web Thread 无 per-thread workspace/审计。
-4. **审批摩擦**：T1 6 次、T4 8 次审批；`pytest`/`pip` 都是高风险，但用户体验差。
+3. **共享 workspace**：T2/T3 并发同项目，都写 root duplicate；现已新增 Web Thread `workspace.audit` 事件，但**没有强制 per-thread 隔离**（共享代码工作区是产品设计，强制隔离会破坏编码任务）。
+4. **审批摩擦**：T1 6 次、T4 8 次审批；新增项目级 `allowed_commands`（opt-in），例如 `python -m pytest` 可免审批。
 5. **follow-up input**：已修复，auto_assign=false 时 input 保留待后续 Assignment delivery。
-6. **看门狗**：timeout → RUNNING → recover→PENDING；Web RunManager 不自动恢复。
+6. **看门狗**：timeout → RUNNING → recover→PENDING；Web 新增 15s recovery runner，自动 recover 过期 lease 并重新启动。
+
+## 8.2 本轮修复（2–5）
+
+| 项 | 实现 | 验证 |
+| --- | --- | --- |
+| 2 max steps | `thread.suspend` RPC；Worker 预算耗尽 → SUSPENDED；RunManager 可 resume | budget smoke：1 step → SUSPENDED；resume → COMPLETED / `budget ok` |
+| 3 workspace | 所有 Web Thread 完成时写 `workspace.audit` 事件；生成目录过滤；不做默认隔离 | 事件 `workspace.audit` 可见 |
+| 4 approval | 项目策略 `allowed_commands`；CLI `project set --allow-command` | `evaluate` 测试：pytest 免审批，组合命令不放行 |
+| 5 watchdog | `recovery_runner` 每 15s `recover(force=False)` 并重启 recovered Thread | timeout/recover 单元 + live 恢复 |
+
+**说明**：3 没有做默认 per-thread workspace 隔离；共享代码工作区是产品设计，强制隔离会让简单编码任务复杂化。当前选择是**审计 + 明确限制**，隔离应做成 opt-in。
 
 ## 9. 建议优先级
 

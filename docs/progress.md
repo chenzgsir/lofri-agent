@@ -6,14 +6,14 @@
 
 **已完成**
 
-- `capabilities.py`：fast / standard / deep + block 四类 plan。
+- `capabilities.py`：fast / standard / deep + provision/block。
 - API `POST /preflight`、CLI `lofri preflight`。
-- RunManager 在启动 Worker 前 preflight；缺能力直接 400，不启动 Worker。
+- RunManager 在启动 Worker 前 preflight；缺能力自动 provision（pinned recipe + import 验证）。
 - 复杂任务自动提高 recommended max steps。
 - 验证：
   - 简单任务 fast → COMPLETED 8 steps；
   - 复杂 T1 deep/40 → 35 steps / 15 tests；
-  - PPT 新任务 block → 400 / 0 steps / fallback。
+  - PPT provision → 安装 python-pptx → 40 steps / 187k → 5 页 `.pptx`。
 - 全量 **193 passed**。
 - 详见 [docs/tooling-workflow-policy.md](./tooling-workflow-policy.md)。
 

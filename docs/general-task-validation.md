@@ -56,13 +56,12 @@
 
 | 指标 | 结果 |
 | --- | --- |
-| Thread | `th_01M79AC9JR7GQ7CT6MM83D6J8D` |
-| 状态 | FAILED（max steps exceeded 24） |
-| 步数 / tokens | 33 steps / 53,522 |
-| 产物 | **无 .pptx** |
-| 环境 | python-pptx / python-docx / openpyxl 均不可用 |
-
-**关键问题**：没有 Office 工具/依赖；Worker 反复尝试 `pip install python-pptx`，经历多次审批，仍失败。PPT/Word/Excel 类任务当前不可用。
+| Thread | `th_01M79AC9JR7GQ7CT6MM83D6J8D`（旧） / `th_01M79DMGGVT0ZF3P7W7JKSQ3AP`（provision 后） |
+| 旧逻辑 | FAILED（max steps exceeded 24） |
+| 新流程 | preflight `provision` → 安装 python-pptx → Worker 生成 `.pptx` |
+| 产物 | `slides/validation-deck.pptx`，39,596 bytes，python-pptx 验证 **5 slides** |
+| 成本 | 40 steps / 187,247 tokens |
+| 关键 | 不再 pip 循环；provision 成功后才启动 Executor |
 
 ## 5. 子会话管理
 
@@ -129,17 +128,18 @@ status_after_recover: PENDING
 
 **说明**：3 没有做默认 per-thread workspace 隔离；共享代码工作区是产品设计，强制隔离会让简单编码任务复杂化。当前选择是**审计 + 明确限制**，隔离应做成 opt-in。
 
-## 8.3 Capability preflight 验证
+## 8.3 Capability preflight + auto provisioning 验证
 
 | 任务 | preflight 结果 | 实际 |
 | --- | --- | --- |
 | 简单 `docs/preflight-simple.md` | fast / 12 steps | `th_01M79CZ...` COMPLETED，8 steps / 7,790 tokens，artifact 正确 |
 | 复杂 multi-file package | deep / 40 steps | T1 运行于 preflight 之前；用其 goal 验证 plan 为 deep/40，实际 35 steps / 15 tests passed |
-| 新任务 5-slide pptx | standard / block / missing python-pptx | `th_01M79D0...` 400，0 steps，无 Worker，fallback=Markdown/HTML |
+| 新任务 5-slide pptx | provision / 无 python-pptx | `th_01M79DM...`：provision 安装 → COMPLETED，40 steps / 187,247 tokens，`.pptx` 5 slides |
 
-- `preflight` 事件写入 Thread 时间线；
+- `preflight` / `provision` 事件写入 Thread 时间线；
 - 缺能力不再让 Worker 进入 pip-install 循环；
-- 简单任务没有增加额外阶段。
+- 简单任务没有增加额外阶段；
+- PPT 仍较贵（40 steps / 187k），但已可用。
 
 ## 9. 建议优先级
 

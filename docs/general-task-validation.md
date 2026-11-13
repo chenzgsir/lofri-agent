@@ -4,7 +4,7 @@
 **代码**：`3c09dd6` + 本轮修复  
 **环境**：Windows / schema v6 / `general-validation` 项目  
 **LLM**：opencode-go / deepseek-v4.1-flash  
-**质量门**：189 tests / ruff / mypy 全绿
+**质量门**：193 tests / ruff / mypy 全绿
 
 ## 1. 编码任务 T1
 
@@ -128,6 +128,18 @@ status_after_recover: PENDING
 | 5 watchdog | `recovery_runner` 每 15s `recover(force=False)` 并重启 recovered Thread | timeout/recover 单元 + live 恢复 |
 
 **说明**：3 没有做默认 per-thread workspace 隔离；共享代码工作区是产品设计，强制隔离会让简单编码任务复杂化。当前选择是**审计 + 明确限制**，隔离应做成 opt-in。
+
+## 8.3 Capability preflight 验证
+
+| 任务 | preflight 结果 | 实际 |
+| --- | --- | --- |
+| 简单 `docs/preflight-simple.md` | fast / 12 steps | `th_01M79CZ...` COMPLETED，8 steps / 7,790 tokens，artifact 正确 |
+| 复杂 multi-file package | deep / 40 steps | T1 运行于 preflight 之前；用其 goal 验证 plan 为 deep/40，实际 35 steps / 15 tests passed |
+| 新任务 5-slide pptx | standard / block / missing python-pptx | `th_01M79D0...` 400，0 steps，无 Worker，fallback=Markdown/HTML |
+
+- `preflight` 事件写入 Thread 时间线；
+- 缺能力不再让 Worker 进入 pip-install 循环；
+- 简单任务没有增加额外阶段。
 
 ## 9. 建议优先级
 

@@ -68,6 +68,28 @@
 - 预研本身作为独立任务，产物是“能力报告/工具脚本”，不是直接执行主任务。
 - 主任务仍由 Executor 执行；不要把 preflight 结果变成实现计划。
 
+## 4.1 已实现的 preflight
+
+```text
+preflight_task(goal)
+  ├─ fast     : general/code + tools available → run, 12 steps
+  ├─ standard : research/docx/pptx → run 或 block, 24 steps
+  └─ deep     : multi-file/complex → run, 40 steps
+```
+
+- API：`POST /api/v1/preflight {goal}`
+- CLI：`uv run lofri preflight "<goal>"`
+- RunManager：创建 run 前执行 preflight；缺能力直接 400，不启动 Worker；
+- 复杂任务自动提高 recommended max steps；
+- 每次 preflight 写 `preflight` 事件。
+
+### 验证结果
+
+| 简单：create `docs/preflight-simple.md` | `fast`, 12 steps | 实际运行 preflight 后 COMPLETED，8 steps / 7.8k |
+| 复杂：T1 multi-file package | `deep`, 40 steps | T1 运行于 preflight 之前；用其 goal 验证 plan 为 deep/40，实际 35 steps / 15 tests passed |
+| 新任务：5-slide pptx | `standard`, `action=block`, missing `python-pptx` | 实际运行 preflight 后 400，0 steps，无 Worker 启动，fallback=Markdown/HTML |
+
+
 ## 5. 反例
 
 T4 PPT：

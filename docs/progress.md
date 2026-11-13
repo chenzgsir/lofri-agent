@@ -2,6 +2,21 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-13 · Capability Preflight 策略
+
+**已完成**
+
+- `capabilities.py`：fast / standard / deep + block 四类 plan。
+- API `POST /preflight`、CLI `lofri preflight`。
+- RunManager 在启动 Worker 前 preflight；缺能力直接 400，不启动 Worker。
+- 复杂任务自动提高 recommended max steps。
+- 验证：
+  - 简单任务 fast → COMPLETED 8 steps；
+  - 复杂 T1 deep/40 → 35 steps / 15 tests；
+  - PPT 新任务 block → 400 / 0 steps / fallback。
+- 全量 **193 passed**。
+- 详见 [docs/tooling-workflow-policy.md](./tooling-workflow-policy.md)。
+
 ## 2026-11-13 · 通用任务修复 2–5
 
 **已完成**

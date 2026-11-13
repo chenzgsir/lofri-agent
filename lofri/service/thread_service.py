@@ -161,6 +161,10 @@ class ThreadService:
         return str(target)
 
 
+    def set_thread_env(self, thread_id: str, env_dir: str) -> None:
+        with self.db.transaction() as conn:
+            repo_threads.update_env_dir(conn, thread_id, env_dir)
+
     def get_thread(self, thread_id: str) -> sqlite3.Row | None:
         return repo_threads.get_thread_with_project(self.db.conn, thread_id)
 

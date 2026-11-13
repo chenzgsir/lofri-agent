@@ -22,6 +22,28 @@ def module_available(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
 
+def module_available_in(python: str, module: str) -> bool:
+    try:
+        result = subprocess.run(
+            [
+                python,
+                "-c",
+                "import importlib.util,sys;"
+                "sys.exit(0 if importlib.util.find_spec('" + module + "') else 1)",
+            ],
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _available(python: str | None, module: str) -> bool:
+    return module_available(module) if not python else module_available_in(python, module)
+
+
 def load_lock() -> dict[str, dict[str, str]]:
     value = json.loads(_LOCK_PATH.read_text(encoding="utf-8"))
     packages = value.get("packages")
@@ -46,8 +68,11 @@ class ProvisionResult:
         }
 
 
-def provision(plan: dict[str, Any], *, timeout_s: int = 120) -> ProvisionResult:
+def provision(
+    plan: dict[str, Any], *, timeout_s: int = 120, python: str | None = None
+) -> ProvisionResult:
     """Install only pinned, hash-verified recipes from the local lock file."""
+    executable = python or sys.executable
     installed: list[str] = []
     skipped: list[str] = []
     logs: list[str] = []
@@ -67,7 +92,7 @@ def provision(plan: dict[str, Any], *, timeout_s: int = 120) -> ProvisionResult:
             or not str(locked.get("sha256") or "")
         ):
             return ProvisionResult(False, installed, skipped, f"lock mismatch: {package}")
-        if module_available(module):
+        if _available(python, module):
             skipped.append(package)
             continue
         requirements_path = ""
@@ -84,7 +109,7 @@ def provision(plan: dict[str, Any], *, timeout_s: int = 120) -> ProvisionResult:
                 "pip",
                 "install",
                 "--python",
-                sys.executable,
+                executable,
                 "--no-deps",
                 "--require-hashes",
                 "-r",
@@ -119,7 +144,7 @@ def provision(plan: dict[str, Any], *, timeout_s: int = 120) -> ProvisionResult:
         finally:
             if requirements_path:
                 Path(requirements_path).unlink(missing_ok=True)
-        if not module_available(module):
+        if not _available(python, module):
             return ProvisionResult(
                 False,
                 installed,

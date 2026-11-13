@@ -16,6 +16,7 @@ from lofri.llm.client import LLMClient, build_llm
 from lofri.runner.supervisor import WorkerSupervisor
 from lofri.server.schemas import RunRequest
 from lofri.service.capabilities import preflight_task
+from lofri.service.project_env import ensure as ensure_project_env
 from lofri.service.provisioning import provision
 from lofri.service.thread_service import ThreadService
 from lofri.service.workspace_audit import audit_workspace
@@ -104,7 +105,7 @@ class RunManager:
             actor="supervisor",
             payload={"preflight": plan.as_dict()},
         )
-        if plan.action == "provision":
+        if plan.install:
             policy = self.service.get_project_policy(thread_id)
             allowed_provisioning = policy.get("allowed_provisioning")
             if isinstance(allowed_provisioning, list):
@@ -123,12 +124,22 @@ class RunManager:
                     f"capability preflight blocked: {plan.reason}; "
                     f"fallback={plan.fallback or 'none'}"
                 )
-            install = provision(plan.as_dict())
+            try:
+                env = ensure_project_env(
+                    str(thread["project_name"]), self.settings.home
+                )
+            except Exception as exc:
+                raise CapabilityError(f"project env failed: {exc}") from exc
+            self.service.set_thread_env(thread_id, str(env.path))
+            install = provision(plan.as_dict(), python=str(env.python))
             self.service.append_event(
                 thread_id,
                 EventType.PROVISION,
                 actor="supervisor",
-                payload={"provision": install.as_dict()},
+                payload={
+                    "provision": install.as_dict(),
+                    "environment": env.as_dict(),
+                },
             )
             if not install.ok:
                 raise CapabilityError(

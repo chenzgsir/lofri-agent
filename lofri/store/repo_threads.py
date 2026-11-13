@@ -50,6 +50,10 @@ def create_thread(
     return thread_id
 
 
+def update_env_dir(conn: sqlite3.Connection, thread_id: str, env_dir: str) -> None:
+    conn.execute("UPDATE threads SET env_dir = ? WHERE id = ?", (env_dir, thread_id))
+
+
 def get_thread(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
 

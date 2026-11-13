@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -335,6 +338,21 @@ def _thread_goal(service: ThreadService, thread_id: str) -> str:
     return str(value.get("goal") or "") if isinstance(value, dict) else ""
 
 
+def _env_python(service: ThreadService, thread_id: str) -> Path | None:
+    row = service.get_thread(thread_id)
+    if row is None:
+        return None
+    try:
+        env_dir = row["env_dir"]
+    except (IndexError, KeyError):
+        env_dir = None
+    if not env_dir:
+        return None
+    base = Path(str(env_dir))
+    python = base / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return python if python.exists() else None
+
+
 def _enforce_goal_path(
     service: ThreadService, thread_id: str, relative: str
 ) -> None:
@@ -641,23 +659,62 @@ def execute_tool(
         _enforce_goal_path(service, thread_id, path)
         target = _resolve(workspace, path)
         relative = target.relative_to(workspace).as_posix()
-        try:
-            if name == "slides_create":
-                data, meta = office.create_slides(
-                    title=str(args.get("title", "")),
-                    slides=list(args.get("slides") or []),
+        env_python = _env_python(service, thread_id)
+        payload = dict(args)
+        if env_python is not None:
+            payload_path = ""
+            with tempfile.NamedTemporaryFile(
+                "w", suffix=".json", delete=False, encoding="utf-8"
+            ) as handle:
+                handle.write(json.dumps(payload, ensure_ascii=False))
+                payload_path = handle.name
+            try:
+                completed = subprocess.run(
+                    [
+                        str(env_python),
+                        str(Path(__file__).with_name("office_worker.py")),
+                        "--kind",
+                        name.replace("_create", ""),
+                        "--payload",
+                        payload_path,
+                        "--out",
+                        str(target),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
                 )
-            elif name == "doc_create":
-                data, meta = office.create_document(
-                    title=str(args.get("title", "")),
-                    sections=list(args.get("sections") or []),
+            finally:
+                Path(payload_path).unlink(missing_ok=True)
+            if completed.returncode != 0:
+                raise ToolError(
+                    "office worker failed: "
+                    + (completed.stdout or completed.stderr)[-500:]
                 )
-            else:
-                data, meta = office.create_workbook(
-                    sheets=list(args.get("sheets") or [])
-                )
-        except office.OfficeError as exc:
-            raise ToolError(str(exc)) from exc
+            parsed = json.loads(completed.stdout.strip().splitlines()[-1])
+            if not parsed.get("ok"):
+                raise ToolError(str(parsed.get("error") or "office worker failed"))
+            data = target.read_bytes()
+            meta = {key: value for key, value in parsed.items() if key != "ok"}
+        else:
+            try:
+                if name == "slides_create":
+                    data, meta = office.create_slides(
+                        title=str(args.get("title", "")),
+                        slides=list(args.get("slides") or []),
+                    )
+                elif name == "doc_create":
+                    data, meta = office.create_document(
+                        title=str(args.get("title", "")),
+                        sections=list(args.get("sections") or []),
+                    )
+                else:
+                    data, meta = office.create_workbook(
+                        sheets=list(args.get("sheets") or [])
+                    )
+            except office.OfficeError as exc:
+                raise ToolError(str(exc)) from exc
         artifact_id = service.write_artifact_bytes_at(
             thread_id, step_id, relative, data
         )

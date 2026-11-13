@@ -2,6 +2,18 @@
 
 > 以 `development_plan.md` 的里程碑为口径。每完成一个里程碑更新本文件，并在提交信息中引用。
 
+## 2026-11-13 · P8 lock/hash、Office 工具与默认隔离
+
+**已完成**
+
+- `provisioning.lock.json`：package/version/module/sha256；`uv --require-hashes` 安装。
+- 项目策略 `allowed_provisioning` + CLI `--allow-provision`。
+- 专用 `slides_create` / `doc_create` / `sheet_create` 工具。
+- 默认 per-thread workspace：git worktree 或复制；Superagent 保持 ticket worktree。
+- PPT 实测：**6 steps / 6,966 tokens / 0 审批 / 5 slides**；隔离 workspace，项目目录无污染。
+- schema **v7**；全量 **197 passed**。
+- 详见 [docs/tooling-workflow-policy.md](./tooling-workflow-policy.md)、[docs/general-task-validation.md](./general-task-validation.md)。
+
 ## 2026-11-13 · Capability Preflight 策略
 
 **已完成**

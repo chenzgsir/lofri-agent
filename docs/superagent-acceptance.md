@@ -1,6 +1,6 @@
 # Superagent 验收指南
 
-> 当前版本：schema v6 / 193 tests（2026-11-13）
+> 当前版本：schema v7 / 197 tests（2026-11-13）
 
 ## 启动
 
@@ -82,7 +82,7 @@ Invoke-WebRequest 'http://127.0.0.1:8420/api/v1/webhooks/github' -Method Post `
 ```powershell
 uv run ruff check .
 uv run mypy lofri
-uv run pytest -q                  # 193 passed
+uv run pytest -q                  # 197 passed
 uv run lofri selfcheck
 cd web; pnpm build
 ```

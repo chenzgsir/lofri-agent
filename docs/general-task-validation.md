@@ -56,12 +56,11 @@
 
 | 指标 | 结果 |
 | --- | --- |
-| Thread | `th_01M79AC9JR7GQ7CT6MM83D6J8D`（旧） / `th_01M79DMGGVT0ZF3P7W7JKSQ3AP`（provision 后） |
-| 旧逻辑 | FAILED（max steps exceeded 24） |
-| 新流程 | preflight `provision` → 安装 python-pptx → Worker 生成 `.pptx` |
-| 产物 | `slides/validation-deck.pptx`，39,596 bytes，python-pptx 验证 **5 slides** |
-| 成本 | 40 steps / 187,247 tokens |
-| 关键 | 不再 pip 循环；provision 成功后才启动 Executor |
+| 旧 Thread | `th_01M79AC9JR7GQ7CT6MM83D6J8D` FAILED |
+| provision Thread | `th_01M79DMGGVT0ZF3P7W7JKSQ3AP`：40 steps / 187k，5 slides |
+| **新 Office 工具** | `th_01M79F6KQ964HEB7Z9WNDQC0AE`：**6 steps / 6,966 tokens / 0 审批 / 5 slides** |
+| 产物 | 隔离 workspace 下 `slides/office-tool-deck.pptx`，31,959 bytes |
+| 项目污染 | 项目 workspace 中不存在该文件（默认隔离生效） |
 
 ## 5. 子会话管理
 
@@ -134,12 +133,12 @@ status_after_recover: PENDING
 | --- | --- | --- |
 | 简单 `docs/preflight-simple.md` | fast / 12 steps | `th_01M79CZ...` COMPLETED，8 steps / 7,790 tokens，artifact 正确 |
 | 复杂 multi-file package | deep / 40 steps | T1 运行于 preflight 之前；用其 goal 验证 plan 为 deep/40，实际 35 steps / 15 tests passed |
-| 新任务 5-slide pptx | provision / 无 python-pptx | `th_01M79DM...`：provision 安装 → COMPLETED，40 steps / 187,247 tokens，`.pptx` 5 slides |
+| PPT 新任务 | run + `slides_create` | **6 steps / 6,966 tokens / 0 审批 / 5 slides** |
+| PPT 旧任务 | provision + 脚本 | 40 steps / 187k，作为成本对照 |
 
-- `preflight` / `provision` 事件写入 Thread 时间线；
-- 缺能力不再让 Worker 进入 pip-install 循环；
-- 简单任务没有增加额外阶段；
-- PPT 仍较贵（40 steps / 187k），但已可用。
+- lock/hash/allowlist：`provisioning.lock.json` + 项目 `allowed_provisioning`；
+- 专用 Office 工具把 PPT 从 40 steps 降到 6 steps；
+- 默认 workspace 隔离已生效，项目目录未被污染。
 
 ## 9. 建议优先级
 

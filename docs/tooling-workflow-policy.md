@@ -95,11 +95,43 @@ preflight_task(goal)
 
 ### 4.2 Provisioning 规则
 
-- 只安装 **pinned recipe**：`python-pptx==1.0.2` / `python-docx==1.1.2` / `openpyxl==3.1.5`。
-- 安装目标：当前 Lofri runtime 环境；Executor 不执行 pip。
+- 只安装 lock 中的 package/version/module/sha256；lock 不匹配 → 拒绝。
+- 安装命令：`uv pip install --no-deps --require-hashes -r <temp requirements>`。
 - 安装后立即 import 验证；失败 → fallback/block。
-- `LOFRI_AUTO_PROVISION=0` 可关闭自动安装。
-- 当前是 runtime 级安装，尚未做到 per-project venv/container；这是下一步。
+- 项目策略 `allowed_provisioning` 可限制包；为空列表即禁止自动安装。
+- `LOFRI_AUTO_PROVISION=0` 可全局关闭。
+
+### 4.3 专用 Office 工具
+
+Worker 不再需要写 Python/pip；新增原生工具：
+
+- `slides_create(path, title, slides)` → 一次调用生成 `.pptx`
+- `doc_create(path, title, sections)` → `.docx`
+- `sheet_create(path, sheets)` → `.xlsx`
+
+实测对比：
+
+```text
+旧：python 脚本 + pip 尝试 + 多次审批 → 40 steps / 187k
+新：slides_create → 6 steps / 6,966 tokens / 0 审批
+```
+
+### 4.4 默认隔离
+
+- API/UI/CLI 新建 Thread 默认 `isolate_workspace=true`。
+- 项目 workspace 是 git repo → `git worktree`；否则复制项目 workspace。
+- 隔离目录：`<project_parent>/.lofri-threads/<thread_id>`。
+- 内部 Superagent 继续使用自己的 ticket worktree。
+- 旧 Thread 的 `workspace_dir=NULL` 继续使用项目 workspace，向后兼容。
+
+### 4.5 验证结果
+
+| 任务 | preflight | 结果 |
+| --- | --- | --- |
+| 简单 | fast | 8 steps |
+| 复杂 T1 | deep / 40 | 35 steps / 15 tests |
+| PPT（旧） | provision + 脚本 | 40 steps / 187k |
+| PPT（新 Office 工具） | run + `slides_create` | **6 steps / 6,966 tokens / 0 审批 / 5 slides** |
 
 
 ## 5. 反例

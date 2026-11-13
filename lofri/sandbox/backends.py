@@ -58,6 +58,7 @@ class Sandbox:
         cwd: Path,
         timeout_s: int,
         allow_network: bool = False,
+        env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -77,13 +78,16 @@ class LocalSandbox(Sandbox):
         cwd: Path,
         timeout_s: int,
         allow_network: bool = False,
+        env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         del allow_network
-        env = os.environ.copy()
+        process_env = os.environ.copy()
         # Never leak the caller's virtualenv into a project worktree: uv/npm
         # would otherwise resolve against the wrong checkout.
         for key in ("VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME"):
-            env.pop(key, None)
+            process_env.pop(key, None)
+        if env:
+            process_env.update(env)
         try:
             completed = subprocess.run(
                 command,
@@ -94,7 +98,7 @@ class LocalSandbox(Sandbox):
                 encoding="utf-8",
                 errors="replace",
                 timeout=timeout_s,
-                env=env,
+                env=process_env,
             )
         except subprocess.TimeoutExpired:
             return {"ok": False, "sandbox": self.name, "error": f"timeout after {timeout_s}s"}
@@ -147,7 +151,9 @@ class OsSandbox(Sandbox):
         cwd: Path,
         timeout_s: int,
         allow_network: bool = False,
+        env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        del env
         if sys.platform.startswith("linux"):
             return self._run_linux(
                 command, cwd=cwd, timeout_s=timeout_s, allow_network=allow_network
@@ -258,6 +264,7 @@ class DockerSandbox(Sandbox):
         cwd: Path,
         timeout_s: int,
         allow_network: bool = False,
+        env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         docker = shutil.which("docker")
         if docker is None:
@@ -294,6 +301,8 @@ class DockerSandbox(Sandbox):
         ]
         if not allow_network:
             args.extend(["--network", "none"])
+        for key, value in (env or {}).items():
+            args.extend(["-e", f"{key}={value}"])
         args.extend(["--entrypoint", "/bin/sh", self.image, "-c", _as_shell_command(command)])
         return _spawn_docker(args, timeout_s)
 

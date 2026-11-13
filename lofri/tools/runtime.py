@@ -339,6 +339,16 @@ def _thread_goal(service: ThreadService, thread_id: str) -> str:
 
 
 def _env_python(service: ThreadService, thread_id: str) -> Path | None:
+    env = _env_vars(service, thread_id)
+    if not env:
+        return None
+    python = Path(env["VIRTUAL_ENV"]) / (
+        "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    )
+    return python if python.exists() else None
+
+
+def _env_vars(service: ThreadService, thread_id: str) -> dict[str, str] | None:
     row = service.get_thread(thread_id)
     if row is None:
         return None
@@ -348,9 +358,13 @@ def _env_python(service: ThreadService, thread_id: str) -> Path | None:
         env_dir = None
     if not env_dir:
         return None
-    base = Path(str(env_dir))
-    python = base / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    return python if python.exists() else None
+    env_path = Path(str(env_dir))
+    scripts = env_path / ("Scripts" if os.name == "nt" else "bin")
+    current = os.environ.get("PATH", "")
+    return {
+        "VIRTUAL_ENV": str(env_path),
+        "PATH": str(scripts) + (os.pathsep + current if current else ""),
+    }
 
 
 def _enforce_goal_path(
@@ -730,8 +744,15 @@ def execute_tool(
         command = str(args.get("command", ""))
         timeout_s = max(1, min(int(args.get("timeout_s", 60) or 60), 300))
         sandbox = _sandbox_for(service, thread_id)
+        env = _env_vars(service, thread_id)
         return _decorate(
-            sandbox.run(command, cwd=workspace, timeout_s=timeout_s, allow_network=False),
+            sandbox.run(
+                command,
+                cwd=workspace,
+                timeout_s=timeout_s,
+                allow_network=False,
+                env=env,
+            ),
             sandbox,
         )
 

@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     context_max_chars: int = 120_000
     max_attempts: int = 3
     superagent_max_parallel: int = 2
+    auto_provision: bool = True
     log_level: str = "INFO"
 
     # LLM (OpenAI-compatible or native Anthropic). Key stays in the parent process only.

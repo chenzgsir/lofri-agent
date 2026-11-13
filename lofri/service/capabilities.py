@@ -28,12 +28,35 @@ _DEEP_RE = re.compile(
 
 
 @dataclass
+class InstallRecipe:
+    package: str
+    version: str
+    module: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"package": self.package, "version": self.version, "module": self.module}
+
+
+_RECIPES: dict[str, list[InstallRecipe]] = {
+    "pptx": [InstallRecipe("python-pptx", "1.0.2", "pptx")],
+    "docx": [InstallRecipe("python-docx", "1.1.2", "docx")],
+    "xlsx": [InstallRecipe("openpyxl", "3.1.5", "openpyxl")],
+}
+_MODULE_FOR_PACKAGE = {
+    "python-pptx": "pptx",
+    "python-docx": "docx",
+    "openpyxl": "openpyxl",
+}
+
+
+@dataclass
 class CapabilityPlan:
     level: str
     artifact: str
     action: str
     required: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    install: list[dict[str, str]] = field(default_factory=list)
     recommended_max_steps: int = 12
     fallback: str = ""
     reason: str = ""
@@ -67,8 +90,11 @@ def _requirements(artifact: str) -> tuple[list[str], dict[str, str]]:
 def preflight_task(goal: str) -> CapabilityPlan:
     artifact = _artifact(goal)
     required, fallbacks = _requirements(artifact)
-    missing = [item for item in required if not _probe(item.replace("-", "_"))] \
-        if required else []
+    missing = [
+        item
+        for item in required
+        if not _probe(_MODULE_FOR_PACKAGE.get(item, item.replace("-", "_")))
+    ] if required else []
     lower = goal.lower()
     deep = (
         bool(_DEEP_RE.search(goal))
@@ -83,12 +109,15 @@ def preflight_task(goal: str) -> CapabilityPlan:
     action = "run"
     fallback = ""
     reason = "fast path: known task/tools"
+    install = [item.as_dict() for item in _RECIPES.get(artifact, [])]
     if missing:
-        action = "block"
+        action = "provision" if install else "block"
         fallback = fallbacks.get(artifact, "")
         reason = (
             f"capability missing for {artifact}: {', '.join(missing)}; "
-            "worker must not attempt pip install in a loop"
+            "provisioning will run before the executor"
+            if install
+            else f"capability missing for {artifact}: {', '.join(missing)}"
         )
     elif deep:
         reason = "deep path: larger budget and explicit plan"
@@ -101,6 +130,7 @@ def preflight_task(goal: str) -> CapabilityPlan:
         action=action,
         required=required,
         missing=missing,
+        install=install,
         recommended_max_steps=steps,
         fallback=fallback,
         reason=reason,

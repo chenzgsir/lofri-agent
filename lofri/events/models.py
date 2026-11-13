@@ -18,6 +18,7 @@ class EventType(StrEnum):
     THREAD_CANCELLED = "thread.cancelled"
     WORKSPACE_AUDIT = "workspace.audit"
     PREFLIGHT = "preflight"
+    PROVISION = "provision"
     SCHEDULER_QUEUED = "scheduler.queued"
     SCHEDULER_CLAIMED = "scheduler.claimed"
     SCHEDULER_RECOVERED = "scheduler.recovered"

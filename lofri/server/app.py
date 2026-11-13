@@ -633,6 +633,9 @@ def create_app(
     def _recovery_tick() -> list[str]:
         recovered = thread_service.recover(force=False)
         for thread_id in recovered:
+            record = run_manager.get(thread_id)
+            if record is not None and record.state == "running":
+                continue
             try:
                 run_manager.start(
                     thread_id,

@@ -31,20 +31,23 @@ def test_pptx_without_tool_is_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("lofri.service.capabilities._probe", lambda _name: False)
     plan = preflight_task("Create a 5-slide pptx deck about Lofri.")
     assert plan.artifact == "pptx"
-    assert plan.action == "block"
+    assert plan.action == "provision"
     assert plan.missing == ["python-pptx"]
+    assert plan.install and plan.install[0]["package"] == "python-pptx"
     assert plan.fallback
 
 
 def test_run_manager_blocks_missing_pptx(
-    service, settings: Settings, tmp_path: Path
+    service, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("lofri.service.capabilities._probe", lambda _name: False)
     service.ensure_project("preflight", settings.workspaces_dir / "preflight")
     thread_id = service.create_thread(
         project_name="preflight",
         title="ppt",
         goal="Create a 5-slide pptx deck about Lofri.",
     )
-    manager = RunManager(service, settings)
+    disabled = settings.model_copy(update={"auto_provision": False})
+    manager = RunManager(service, disabled)
     with pytest.raises(CapabilityError):
         manager.start(thread_id, RunRequest(mode="agent", max_steps=8))

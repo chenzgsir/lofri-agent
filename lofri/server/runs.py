@@ -16,6 +16,7 @@ from lofri.llm.client import LLMClient, build_llm
 from lofri.runner.supervisor import WorkerSupervisor
 from lofri.server.schemas import RunRequest
 from lofri.service.capabilities import preflight_task
+from lofri.service.provisioning import provision
 from lofri.service.thread_service import ThreadService
 from lofri.service.workspace_audit import audit_workspace
 from lofri.timeutil import utcnow_iso
@@ -103,6 +104,24 @@ class RunManager:
             actor="supervisor",
             payload={"preflight": plan.as_dict()},
         )
+        if plan.action == "provision":
+            if not self.settings.auto_provision:
+                raise CapabilityError(
+                    f"capability preflight blocked: {plan.reason}; "
+                    f"fallback={plan.fallback or 'none'}"
+                )
+            install = provision(plan.as_dict())
+            self.service.append_event(
+                thread_id,
+                EventType.PROVISION,
+                actor="supervisor",
+                payload={"provision": install.as_dict()},
+            )
+            if not install.ok:
+                raise CapabilityError(
+                    f"provisioning failed: {install.error}; "
+                    f"fallback={plan.fallback or 'none'}"
+                )
         if plan.action == "block":
             raise CapabilityError(
                 f"capability preflight blocked: {plan.reason}; "

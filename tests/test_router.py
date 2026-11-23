@@ -20,7 +20,9 @@ def _trigger(
     router: RouterEngine, service: ThreadService, tmp_path: Path
 ) -> tuple[str, str]:
     service.ensure_project("demo", tmp_path / "workspace")
+    policy = router.service.create_policy("observe", [])
     source_id = router.service.create_source("github", "router/repo")
+    router.service.set_source_policy(source_id, policy, allowed=["alice", "bob"])
     thread_id = router.service.create_thread(source_id, "router/repo#1", "Router test")
     trigger_id = router.service.ingest_trigger(
         thread_id,
@@ -201,7 +203,8 @@ def test_effect_runner_defers_launch_when_slots_full(
     results = runner.run_due()
     assert results and results[0]["deferred"] is True
     assert launched == []
-    assert any(item["kind"] == "launch" for item in router.due_effects())
+    pending = router.list_effects(kind="launch", state="pending")
+    assert pending and pending[0]["attempts"] == 0
 
 
 def test_effect_runner_passes_thread_to_can_launch(
@@ -281,3 +284,46 @@ def test_effect_queue_and_inputs(
     assert due and due[0]["kind"] == "launch"
     created = router.create_input(ticket_id, trigger_id=trigger_id, payload={"x": 1})
     assert created["ticket_id"] == ticket_id
+
+
+def test_delivered_candidate_expires_after_deadline(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    _thread_id, trigger_id = _trigger(router, service, tmp_path)
+    queued = router.enqueue_candidate(trigger_id, strength="explicit")
+    candidate_id = str(queued["candidate_id"])
+    router.deliver_candidate(candidate_id, timeout_seconds=60)
+    assert router.expire_candidates() == []
+    assert router.expire_candidates(now="2099-01-01T00:00:00.000Z") == [candidate_id]
+    assert router.list_candidates()[0]["state"] == "expired"
+    assert router.service.list_tickets() == []
+
+
+def test_eval_failure_requeues_twice_then_unavailable(
+    router: RouterEngine,
+    service: ThreadService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _thread_id, trigger_id = _trigger(router, service, tmp_path)
+    queued = router.enqueue_candidate(trigger_id, strength="explicit")
+    candidate_id = str(queued["candidate_id"])
+
+    def timed_out(_trigger_id: str) -> dict:
+        raise RuntimeError("eval timed out")
+
+    monkeypatch.setattr(router.service, "evaluate_with_policy", timed_out)
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            router.auto_route(candidate_id)
+        assert router.list_candidates()[0]["state"] == "queued"
+
+    result = router.auto_route(candidate_id)
+    assert result["unavailable"] is True
+    assert result["kind"] == "ignore"
+    assert result["ticket_id"] is None
+    assert router.list_candidates()[0]["state"] == "decided"
+    assert router.list_route_decisions()[0]["reason"] == "eval unavailable"
+    assert router.service.list_tickets() == []
+    messages = router.main_session()["messages"]
+    assert any(item.get("content") == "Eval unavailable" for item in messages)

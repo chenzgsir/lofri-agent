@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 
+from typer.testing import CliRunner
+
+from lofri.cli import app
 from lofri.config import Settings
 from lofri.llm.client import LLMResponse, LLMUsage, ScriptedLLM
 from lofri.runner.supervisor import WorkerSupervisor
@@ -159,3 +162,69 @@ def test_denied_by_policy_does_not_park(
     assert service.list_approvals(status="pending") == []
     messages = service.list_messages(thread_id)
     assert any("deny-list" in (message.get("content") or "") for message in messages)
+
+
+def _cli_env(monkeypatch, settings: Settings) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setenv("LOFRI_HOME", str(settings.home))
+    monkeypatch.setenv("LOFRI_DB_NAME", settings.db_name)
+    monkeypatch.setattr(
+        "lofri.cli.build_llm", lambda _settings: ScriptedLLM(_approval_script())
+    )
+
+
+def test_cli_approve_auto_runs_the_thread(
+    service: ThreadService, settings: Settings, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    _cli_env(monkeypatch, settings)
+    thread_id = _new_thread(service, settings)
+    assert _supervisor(service, thread_id).run() == "WAITING_APPROVAL"
+    approval = service.list_approvals(status="pending")[0]
+
+    result = CliRunner().invoke(app, ["approve", str(approval["id"])])
+    assert result.exit_code == 0, result.output
+    assert "PENDING" in result.output
+    assert "COMPLETED" in result.output
+    assert "next: lofri run" not in result.output
+    row = service.get_thread(thread_id)
+    assert row is not None and row["status"] == "COMPLETED"
+    assert service.list_approvals(status="pending") == []
+    tool_messages = [
+        message for message in service.list_messages(thread_id) if message["role"] == "tool"
+    ]
+    assert any("approved-shell" in (message.get("content") or "") for message in tool_messages)
+
+
+def test_cli_approve_no_auto_run_leaves_thread_pending(
+    service: ThreadService, settings: Settings, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    _cli_env(monkeypatch, settings)
+    thread_id = _new_thread(service, settings)
+    assert _supervisor(service, thread_id).run() == "WAITING_APPROVAL"
+    approval = service.list_approvals(status="pending")[0]
+
+    result = CliRunner().invoke(app, ["approve", str(approval["id"]), "--no-auto-run"])
+    assert result.exit_code == 0, result.output
+    assert f"next: lofri run {thread_id}" in result.output
+    row = service.get_thread(thread_id)
+    assert row is not None and row["status"] == "PENDING"
+
+
+def test_cli_reject_auto_runs_the_thread(
+    service: ThreadService, settings: Settings, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    _cli_env(monkeypatch, settings)
+    thread_id = _new_thread(service, settings)
+    assert _supervisor(service, thread_id).run() == "WAITING_APPROVAL"
+    approval = service.list_approvals(status="pending")[0]
+
+    result = CliRunner().invoke(
+        app, ["approve", str(approval["id"]), "--reject", "--reason", "not allowed"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "COMPLETED" in result.output
+    row = service.get_thread(thread_id)
+    assert row is not None and row["status"] == "COMPLETED"
+    tool_messages = [
+        message for message in service.list_messages(thread_id) if message["role"] == "tool"
+    ]
+    assert any("DENIED" in (message.get("content") or "") for message in tool_messages)

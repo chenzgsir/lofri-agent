@@ -30,6 +30,7 @@ from lofri.llm.registry import (
     save_preference,
 )
 from lofri.review import create_review_thread
+from lofri.scheduler.dispatch import Scheduler
 from lofri.server.runs import RunManager
 from lofri.server.schemas import (
     ApprovalOut,
@@ -75,8 +76,10 @@ from lofri.superagent.effects import EffectRunner
 from lofri.superagent.github_source import handle_github_event
 from lofri.superagent.main_session import MainSession
 from lofri.superagent.passes import PassRunner
+from lofri.superagent.poller import SourcePoller
 from lofri.superagent.router import RouterEngine
 from lofri.superagent.service import SuperagentService
+from lofri.superagent.watchdog import Watchdog
 
 DEFAULT_WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 
@@ -201,6 +204,7 @@ def create_app(
     llm_factory: Any = None,
     web_dist: Path | None = None,
     enable_passes: bool = False,
+    enable_scheduler: bool = True,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     resolved_settings.ensure_dirs()
@@ -418,9 +422,32 @@ def create_app(
             payload = json.loads(body or b"{}")
         except json.JSONDecodeError as exc:
             raise HTTPException(status_code=400, detail="invalid JSON") from exc
+
+        # PR lifecycle owns the end of a Superagent Ticket, so it must be recorded
+        # even for actions the legacy review flow below ignores (closed/merged).
+        superagent_result: dict[str, Any] | None = None
+        pr_repo = str((payload.get("repository") or {}).get("full_name") or "")
+        if pr_repo:
+            superagent = _superagent()
+            pr_source = superagent.find_github_source(pr_repo)
+            if pr_source is not None:
+                superagent_result = handle_github_event(
+                    superagent,
+                    thread_service,
+                    pr_source,
+                    payload,
+                    event=event,
+                    delivery_id=request.headers.get("x-github-delivery", ""),
+                    main_session=_main_session(),
+                )
+
         action = payload.get("action")
         if action not in {"opened", "synchronize", "reopened"}:
-            return {"ok": True, "ignored": f"action:{action}"}
+            return {
+                "ok": True,
+                "ignored": f"action:{action}",
+                "superagent": superagent_result,
+            }
 
         pull = payload.get("pull_request") or {}
         repository = payload.get("repository") or {}
@@ -440,13 +467,22 @@ def create_app(
                 pr_number=number,
             )
             if not claimed:
-                return {"ok": True, "ignored": "duplicate delivery"}
+                return {
+                    "ok": True,
+                    "ignored": "duplicate delivery",
+                    "superagent": superagent_result,
+                }
 
         project = thread_service.find_project_by_github_repo(repo)
         if project is None:
             if delivery:
                 thread_service.release_webhook_delivery(delivery)
-            return {"ok": True, "ignored": "no project mapped to repo", "repo": repo}
+            return {
+                "ok": True,
+                "ignored": "no project mapped to repo",
+                "repo": repo,
+                "superagent": superagent_result,
+            }
 
         base_ref, head_ref = base, head
         try:
@@ -494,6 +530,7 @@ def create_app(
             "pr": number,
             "base": base_ref,
             "head": head_ref,
+            "superagent": superagent_result,
         }
 
     # --------------------------------------------------------------- superagent
@@ -576,12 +613,18 @@ def create_app(
         if assignment is None:
             raise RuntimeError(f"no executor thread for ticket: {ticket_id}")
         trigger_id = input_row.get("trigger_id")
-        content = "New ticket input"
-        if trigger_id:
+        payload = input_row.get("payload") or {}
+        content = str(payload.get("body") or payload.get("note") or "")
+        if payload.get("answer"):
+            question = str(payload.get("question") or "")
+            content = f"Answer to your question ({question}): {payload['answer']}"
+        if not content and trigger_id:
             trigger = _superagent().get_trigger(str(trigger_id))
-            payload = trigger.get("payload") or {}
-            content = str(payload.get("body") or payload.get("title") or content)
-        message = f"[Superagent input {input_id}]\n{content}"
+            trigger_payload = trigger.get("payload") or {}
+            content = str(
+                trigger_payload.get("body") or trigger_payload.get("title") or ""
+            )
+        message = f"[Superagent input {input_id}]\n{content or 'New ticket input'}"
         if run_manager.steer(str(assignment["executor_thread_id"]), message):
             return
         thread_service.append_message(
@@ -608,6 +651,10 @@ def create_app(
                 if project is not None
                 else resolved_settings.superagent_max_parallel
             )
+            # One slot beyond the autonomous limit is reserved for human requests,
+            # so proactive work can never starve an explicit ask.
+            if _superagent().is_human_initiated(thread_id):
+                limit += 1
             active = 0
             for active_thread_id in run_manager.active_thread_ids():
                 active_thread = thread_service.get_thread(active_thread_id)
@@ -624,6 +671,7 @@ def create_app(
             launch=launch,
             deliver=_deliver_input,
             can_launch=can_launch,
+            send_outbound=_superagent().send_outbound,
         )
 
     @api.post("/superagent/passes")
@@ -645,15 +693,78 @@ def create_app(
                 continue
         return recovered
 
-    pass_runner = PassRunner(lambda: _effect_runner().run_due(), interval_s=1.0)
+    def _superagent_tick() -> dict[str, Any]:
+        expired = _router().expire_candidates()
+        return {"results": _effect_runner().run_due(), "expired": expired}
+
+    def _watchdog_tick() -> dict[str, Any]:
+        report = Watchdog(thread_service.db).inspect()
+        app.state.watchdog_report = report
+        return report
+
+    def _source_poller() -> SourcePoller:
+        return SourcePoller(_superagent(), thread_service)
+
+    def _poll_tick() -> list[dict[str, Any]]:
+        return _source_poller().poll_all()
+
+    def _router_tick() -> list[dict[str, Any]]:
+        return _main_session().run_once()
+
+    pass_runner = PassRunner(_superagent_tick, interval_s=1.0)
     recovery_runner = PassRunner(_recovery_tick, interval_s=15.0)
+    watchdog_runner = PassRunner(_watchdog_tick, interval_s=60.0)
+    poll_runner = PassRunner(_poll_tick, interval_s=60.0)
+    router_runner = PassRunner(_router_tick, interval_s=5.0)
+    scheduler = Scheduler(
+        thread_service,
+        run_manager,
+        max_concurrent=resolved_settings.scheduler_max_concurrent,
+    )
+    scheduler_runner = PassRunner(
+        scheduler.tick, interval_s=resolved_settings.scheduler_interval_s
+    )
     app.state.pass_runner = pass_runner
     app.state.recovery_runner = recovery_runner
+    app.state.watchdog_runner = watchdog_runner
+    app.state.poll_runner = poll_runner
+    app.state.router_runner = router_runner
+    app.state.scheduler = scheduler
+    app.state.scheduler_runner = scheduler_runner
     if enable_passes:
         app.router.add_event_handler("startup", pass_runner.start)
         app.router.add_event_handler("startup", recovery_runner.start)
+        app.router.add_event_handler("startup", watchdog_runner.start)
+        app.router.add_event_handler("startup", poll_runner.start)
+        app.router.add_event_handler("startup", router_runner.start)
         app.router.add_event_handler("shutdown", pass_runner.stop)
         app.router.add_event_handler("shutdown", recovery_runner.stop)
+        app.router.add_event_handler("shutdown", watchdog_runner.stop)
+        app.router.add_event_handler("shutdown", poll_runner.stop)
+        app.router.add_event_handler("shutdown", router_runner.stop)
+        if enable_scheduler:
+            app.router.add_event_handler("startup", scheduler_runner.start)
+            app.router.add_event_handler("shutdown", scheduler_runner.stop)
+
+    @api.get("/scheduler")
+    def scheduler_status() -> dict[str, Any]:
+        return {
+            "running": scheduler_runner.running,
+            "enabled": enable_passes and enable_scheduler,
+            "max_concurrent": scheduler.max_concurrent,
+            "active": run_manager.active_count(),
+            "dispatched": scheduler.dispatched,
+            "blocked": scheduler.blocked,
+            "pending": len(thread_service.list_claimable(limit=100)),
+        }
+
+    @api.get("/superagent/watchdog")
+    def superagent_watchdog() -> dict[str, Any]:
+        return _watchdog_tick()
+
+    @api.get("/superagent/attention-metrics")
+    def superagent_attention_metrics() -> dict[str, Any]:
+        return _superagent().attention_metrics()
 
     @api.get("/superagent/router")
     def superagent_router() -> dict[str, Any]:
@@ -741,8 +852,17 @@ def create_app(
             )
         except ConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         source = sa.get_source(source_id)
         return {**source, **sa.source_policy_detail(source_id)}
+
+    @api.post("/superagent/sources/{source_id}/poll")
+    def superagent_poll_source(source_id: str) -> dict[str, Any]:
+        try:
+            return _source_poller().poll_source(source_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @api.put("/superagent/policy")
     def superagent_publish_policy(payload: SuperagentPolicyRequest) -> dict[str, Any]:

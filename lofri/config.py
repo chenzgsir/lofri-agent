@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     context_max_chars: int = 120_000
     max_attempts: int = 3
     superagent_max_parallel: int = 2
+    scheduler_max_concurrent: int = 2
+    scheduler_interval_s: float = 2.0
     auto_provision: bool = True
     log_level: str = "INFO"
 

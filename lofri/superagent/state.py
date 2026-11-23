@@ -81,8 +81,9 @@ def report_effect(kind: ReportKind | str) -> tuple[TicketStage, str | None, bool
     """Return (ticket_stage, ticket_outcome, assignment_ends) for a report.
 
     A progress report keeps the assignment running; every other report ends the
-    current assignment. ``ready`` completes a ticket that needs no PR review in
-    P1 (pull-request tracking arrives with the GitHub Source).
+    current assignment. ``ready`` hands the work back for review: the Ticket only
+    ends once its pull request is merged or closed, or when it has no pull request
+    at all (the service layer decides which).
     """
     value = ReportKind(kind)
     if value is ReportKind.PROGRESS:
@@ -90,7 +91,7 @@ def report_effect(kind: ReportKind | str) -> tuple[TicketStage, str | None, bool
     if value is ReportKind.WAITING:
         return TicketStage.IDLE, None, True
     if value is ReportKind.READY:
-        return TicketStage.ENDED, "completed", True
+        return TicketStage.PERSON_REVIEW, None, True
     if value is ReportKind.BLOCKED:
         return TicketStage.PERSON_BLOCKED, None, True
     if value is ReportKind.FAILED:

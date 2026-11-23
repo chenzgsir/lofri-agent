@@ -8,9 +8,18 @@ Deep path: long/multi-stage task -> larger step budget and explicit plan.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+from lofri.config import Settings
+from lofri.errors import CapabilityError, ConfigError, NotFoundError
+from lofri.events.models import EventType
+from lofri.llm.registry import model_price, resolve_config
+from lofri.service.project_env import ensure as ensure_project_env
+from lofri.service.provisioning import provision
+from lofri.service.thread_service import ThreadService
 
 _TASK_ARTIFACT_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("pptx", ("pptx", "powerpoint", "slide deck", "slides", "presentation")),
@@ -192,3 +201,84 @@ def preflight_task(goal: str) -> CapabilityPlan:
         fallback=fallback,
         reason=reason,
     )
+
+
+def require_enforceable_cost_cap(settings: Settings, budget_usd: float) -> None:
+    """A USD cap on an unpriced model protects nothing, so refuse to run under it.
+
+    Unpriced usage is recorded as 0, which left ``--budget-usd`` silently inert
+    across 138k tokens. Blocking here is fixable without a restart: register a
+    price and the scheduler picks the thread up again.
+    """
+    if budget_usd <= 0:
+        return
+    resolved = resolve_config(settings, require_key=False)
+    if model_price(resolved.model, settings.home) is None:
+        raise ConfigError(
+            f"cost budget cannot be enforced: model '{resolved.model}' has no price;"
+            f" run `lofri llm pricing {resolved.model} --input X --output Y`"
+            " or clear --budget-usd"
+        )
+
+
+def prepare_run(
+    service: ThreadService, thread_id: str, *, settings: Settings
+) -> CapabilityPlan:
+    """Run the preflight and honour its provisioning promise before any executor.
+
+    Shared by the web API and the CLI so both paths gate on the same project
+    policy and record the same events.
+    """
+    thread = service.get_thread(thread_id)
+    if thread is None:
+        raise NotFoundError(f"thread not found: {thread_id}")
+    require_enforceable_cost_cap(settings, float(thread["budget_usd"]))
+    try:
+        input_value = json.loads(str(thread["input_json"] or "{}"))
+    except (TypeError, ValueError):
+        input_value = {}
+    goal = str(input_value.get("goal") or "") if isinstance(input_value, dict) else ""
+    plan = preflight_task(goal)
+    service.append_event(
+        thread_id,
+        EventType.PREFLIGHT,
+        actor="supervisor",
+        payload={"preflight": plan.as_dict()},
+    )
+    if plan.install:
+        policy = service.get_project_policy(thread_id)
+        allowed_provisioning = policy.get("allowed_provisioning")
+        if isinstance(allowed_provisioning, list):
+            denied = [
+                package for package in plan.required if package not in allowed_provisioning
+            ]
+            if denied:
+                raise CapabilityError(
+                    "provisioning blocked by project policy: " + ", ".join(denied)
+                )
+        if not settings.auto_provision:
+            raise CapabilityError(
+                f"capability preflight blocked: {plan.reason}; "
+                f"fallback={plan.fallback or 'none'}"
+            )
+        try:
+            env = ensure_project_env(str(thread["project_name"]), settings.home)
+        except Exception as exc:
+            raise CapabilityError(f"project env failed: {exc}") from exc
+        service.set_thread_env(thread_id, str(env.path))
+        install = provision(plan.as_dict(), environment=env)
+        service.append_event(
+            thread_id,
+            EventType.PROVISION,
+            actor="supervisor",
+            payload={"provision": install.as_dict(), "environment": env.as_dict()},
+        )
+        if not install.ok:
+            raise CapabilityError(
+                f"provisioning failed: {install.error}; fallback={plan.fallback or 'none'}"
+            )
+    if plan.action == "block":
+        raise CapabilityError(
+            f"capability preflight blocked: {plan.reason}; fallback={plan.fallback or 'none'}"
+        )
+    return plan

@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from lofri.errors import LofriError
 from lofri.github import GitHubError, add_issue_comment
 from lofri.service.thread_service import ThreadService
 from lofri.superagent.main_session import MainSession
@@ -21,9 +22,32 @@ from lofri.worktree import create_worktree
 _ACTIONS = {
     "issues": {"opened", "reopened", "edited"},
     "issue_comment": {"created"},
+    "pull_request": {"opened", "closed", "reopened"},
     "pull_request_review_comment": {"created", "edited"},
     "pull_request_review": {"submitted", "edited"},
 }
+
+
+def _handle_pull_request(
+    service: SuperagentService, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """PR lifecycle owns the end of a Ticket: merged/closed ends it, ready does not."""
+    action = str(payload.get("action") or "")
+    pull = payload.get("pull_request") or {}
+    number = pull.get("number") if isinstance(pull, dict) else None
+    repo_name = str((payload.get("repository") or {}).get("full_name") or "")
+    if not isinstance(number, int) or not repo_name:
+        return {"ok": True, "ignored": "pull request number missing"}
+    result = service.record_pr_event(
+        repo_name, number, action=action, merged=bool(pull.get("merged"))
+    )
+    return {
+        "ok": True,
+        "repo": repo_name,
+        "number": number,
+        "action": action,
+        "pull_request": result,
+    }
 
 
 def _issue_fields(
@@ -133,6 +157,9 @@ def handle_github_event(
     if not repo or config.get("repo") != repo:
         return {"ok": True, "ignored": "source repo mismatch", "repo": repo}
 
+    if event == "pull_request":
+        return _handle_pull_request(service, payload)
+
     fields = _issue_fields(payload, event)
     if fields is None:
         return {"ok": True, "ignored": f"action:{payload.get('action')}"}
@@ -179,14 +206,9 @@ def handle_github_event(
     follow_up = existing_ticket is not None
     ticket_id: str
     if existing_ticket is not None:
+        # Ingestion already fanned the Trigger out to the subscribed Ticket as an
+        # Input (and resumed it when a human follow-up arrived after it ended).
         ticket_id = str(existing_ticket["id"])
-        if existing_ticket["state"] == "ended":
-            service.resume_ticket(ticket_id, actor=actor)
-        RouterEngine(service.db, service).create_input(
-            ticket_id,
-            trigger_id=trigger_id,
-            payload={"body": body, "title": title, "follow_up": True},
-        )
     else:
         router = RouterEngine(service.db, service)
         try:
@@ -195,8 +217,17 @@ def handle_github_event(
             )
         except (TypeError, ValueError):
             candidate_priority = 0
+        strength, gate_reason = service.gate_strength(trigger_id)
+        if strength is None:
+            return {
+                "ok": True,
+                "ignored": gate_reason,
+                "actor": actor,
+                "trigger_id": trigger_id,
+                "thread_id": thread_id,
+            }
         candidate = router.enqueue_candidate(
-            trigger_id, strength="explicit", priority=candidate_priority
+            trigger_id, strength=strength, priority=candidate_priority
         )
         if main_session is not None:
             routed = main_session.decide_candidate(str(candidate["candidate_id"]))
@@ -220,12 +251,18 @@ def handle_github_event(
         project_name = _resolve_project(threads, config, repo, ticket_id)
 
     assignment: dict[str, Any] | None = None
+    assignment_error: str | None = None
     if project_name and config.get("auto_assign", True):
         assignments = service.ticket_detail(str(ticket_id))["assignments"]
         if not any(item["state"] in {"pending", "running"} for item in assignments):
-            assignment = service.assign_ticket(
-                str(ticket_id), project_name=project_name, actor="github-source"
-            )
+            try:
+                assignment = service.assign_ticket(
+                    str(ticket_id), project_name=project_name, actor="github-source"
+                )
+            except LofriError as exc:
+                # The service already ended the Assignment and logged
+                # system.problem; a 500 here would only make GitHub redeliver.
+                assignment_error = str(exc)
 
     channel_result: dict[str, Any] | None = None
     if config.get("reply", True):
@@ -260,5 +297,6 @@ def handle_github_event(
         "ticket_id": ticket_id,
         "follow_up": follow_up,
         "assignment": assignment,
+        "assignment_error": assignment_error,
         "channel": channel_result,
     }

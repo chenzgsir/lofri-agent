@@ -4,8 +4,16 @@ import os
 import sys
 from pathlib import Path
 
-from lofri.context import trim_messages
+from lofri.context import estimate_tokens, trim_messages
 from lofri.sandbox import LocalSandbox
+
+
+def test_estimate_tokens_counts_tool_schemas() -> None:
+    messages = [{"role": "user", "content": "x" * 4000}]
+    tools = [{"function": {"name": "fs_read", "description": "y" * 4000}}]
+    assert estimate_tokens(messages) == 1000
+    assert estimate_tokens(messages, tools) > estimate_tokens(messages)
+    assert estimate_tokens([]) == 0
 
 
 def test_trim_messages_keeps_head_and_tail() -> None:

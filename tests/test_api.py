@@ -5,6 +5,7 @@ import hmac
 import json
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -109,7 +110,12 @@ def test_run_thread_and_observe_result(
     detail: dict = {}
     while time.monotonic() < deadline:
         detail = client.get(f"/api/v1/threads/{thread_id}").json()
-        if detail["status"] in {"COMPLETED", "FAILED"}:
+        # The thread turns COMPLETED inside the worker; the run record settles
+        # only after the supervisor reaps it, so wait for both.
+        if (
+            detail["status"] in {"COMPLETED", "FAILED"}
+            and detail["run"]["state"] != "running"
+        ):
             break
         time.sleep(0.1)
     assert detail["status"] == "COMPLETED", detail
@@ -427,6 +433,146 @@ def test_superagent_issue_webhook(
     assert result["channel"]["dry_run"] is True
 
 
+def _pr_webhook(
+    client: TestClient,
+    *,
+    action: str,
+    number: int,
+    delivery: str,
+    merged: bool = False,
+) -> dict[str, Any]:
+    payload = {
+        "action": action,
+        "pull_request": {
+            "number": number,
+            "title": "Add feature",
+            "merged": merged,
+            "base": {"ref": "main"},
+            "head": {"ref": "feature"},
+        },
+        "repository": {"full_name": "owner/repo"},
+    }
+    body = json.dumps(payload).encode("utf-8")
+    signature = "sha256=" + hmac.new(b"webhook-secret", body, hashlib.sha256).hexdigest()
+    response = client.post(
+        "/api/v1/webhooks/github",
+        content=body,
+        headers={
+            "x-github-event": "pull_request",
+            "x-github-delivery": delivery,
+            "x-hub-signature-256": signature,
+        },
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+def test_superagent_pr_webhook_ends_ticket(
+    api: tuple[TestClient, Settings, ThreadService],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """merged/closed must reach the Superagent intake, not the legacy action filter."""
+    from lofri.superagent import SuperagentService
+
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    superagent = SuperagentService(service.db, service)
+    source_id = superagent.create_source(
+        "github", "owner/repo", {"repo": "owner/repo", "project": "demo"}
+    )
+    policy = superagent.create_policy("observe", [])
+    superagent.set_source_policy(source_id, policy, allowed=["alice"])
+    sa_thread = superagent.create_thread(source_id, "owner/repo#3", "PR ticket")
+    trigger_id = superagent.ingest_trigger(
+        sa_thread,
+        external_id="pr-ticket-3",
+        kind="issues",
+        actor="alice",
+        payload={"title": "PR ticket", "body": "Do the work"},
+    )["trigger_id"]
+    ticket_id = superagent.evaluate(trigger_id)["ticket_id"]
+    superagent.link_pull_request(ticket_id, repo_name="owner/repo", number=3)
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "webhook-secret")
+
+    merged = _pr_webhook(
+        client, action="closed", number=3, delivery="pr-merged-1", merged=True
+    )
+    assert merged["superagent"]["pull_request"]["outcome"] == "pr_merged"
+    ticket = superagent.get_ticket(ticket_id)
+    assert ticket["state"] == "ended"
+    assert ticket["outcome"] == "pr_merged"
+    assert ticket["stage"] == "ended"
+
+    duplicate = _pr_webhook(
+        client, action="closed", number=3, delivery="pr-merged-2", merged=True
+    )
+    assert duplicate["superagent"]["pull_request"]["already_ended"] is True
+
+    reopened = _pr_webhook(
+        client, action="reopened", number=3, delivery="pr-reopened-1"
+    )
+    assert reopened["superagent"]["pull_request"]["outcome"] == "pr_reopened"
+    ticket = superagent.get_ticket(ticket_id)
+    assert ticket["state"] == "open"
+    assert ticket["stage"] == "person/review"
+    assert ticket["outcome"] is None
+    assert ticket["ended_at"] is None
+    events = [
+        event["type"]
+        for event in superagent.ticket_detail(ticket_id)["events"]
+    ]
+    assert "ticket.pr_reopened" in events
+
+    closed = _pr_webhook(client, action="closed", number=3, delivery="pr-closed-1")
+    assert closed["superagent"]["pull_request"]["outcome"] == "pr_closed"
+    assert superagent.get_ticket(ticket_id)["outcome"] == "pr_closed"
+
+
+def test_superagent_source_rejects_missing_project(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    client, _settings, _service = api
+    _create_project(client, tmp_path)
+    response = client.post(
+        "/api/v1/superagent/sources",
+        json={
+            "kind": "github",
+            "name": "owner/ghost",
+            "config": {"repo": "owner/ghost", "project": "ghost"},
+        },
+    )
+    assert response.status_code == 404, response.text
+    assert "ghost" in response.json()["detail"]
+    assert client.get("/api/v1/superagent/sources").json() == []
+
+
+def test_pr_webhook_keeps_legacy_review_with_superagent_source(
+    api: tuple[TestClient, Settings, ThreadService],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lofri.superagent import SuperagentService
+
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    service.update_project_policy("demo", {"github_repo": "owner/repo"})
+    superagent = SuperagentService(service.db, service)
+    superagent.create_source(
+        "github", "owner/repo", {"repo": "owner/repo", "project": "demo"}
+    )
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "webhook-secret")
+
+    result = _pr_webhook(
+        client, action="opened", number=5, delivery="pr-opened-1"
+    )
+    assert result["pr"] == 5
+    assert result["thread_id"]
+    assert result["superagent"]["ok"] is True
+    detail = client.get(f"/api/v1/threads/{result['thread_id']}").json()
+    assert detail["title"] == "PR review: owner/repo#5"
+
+
 def test_superagent_executor_run_reports_ready(
     api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
 ) -> None:
@@ -484,6 +630,8 @@ def test_router_api(
     source_id = superagent.create_source(
         "github", "owner/router", {"repo": "owner/router", "project": "demo"}
     )
+    policy = superagent.create_policy("observe", [])
+    superagent.set_source_policy(source_id, policy, allowed=["alice"])
     thread_id = superagent.create_thread(source_id, "owner/router#1", "Router API")
     trigger_id = superagent.ingest_trigger(
         thread_id,

@@ -18,6 +18,10 @@ data/
 .ui-home/
 .demo-home/
 .smoke-*/
+.longrun-home/
+.fulltest-home/
+.o3-web-home/
+ws-prov/
 *.db
 *.db-wal
 *.db-shm

@@ -1,6 +1,6 @@
 # Superagent 验收指南
 
-> 当前版本：schema v8 / 197 tests（2026-11-13）
+> 当前版本：schema v10 / 240 tests（2026-11-13）
 
 ## 启动
 
@@ -18,19 +18,40 @@ uv run lofri web --host 127.0.0.1 --port 8420
 ## 当前能力
 
 ```text
-Source → Candidate → Main Session（LLM read/note/reply/route）
-  → RouteDecision → Ticket → Mandate → Assignment
-  → Effect(launch/delivery/relay) → Executor Thread → Report
-  → Ticket ended / Attention / Outbound
+Source(webhook / poll) → Trigger → Candidate → Main Session（长驻 + 历史回放）
+  → Eval gate + RouteDecision → Ticket → Mandate → Assignment
+  → Effect(launch/delivery/relay/outbound，退避重试) → Executor Thread → Report
+  → ready + 开放 PR → person/review → PR merged/closed → Ticket ended
+  → Attention（答案回传 Executor）/ Outbound / Watchdog 巡检
 ```
 
-- Main Session 持久化，Router tab 通过 SSE 刷新
+- Main Session 持久化并长驻（5s pass），决策时回放历史并按字符预算裁剪；Router tab 通过 SSE 刷新
 - 显式 candidate 由 LLM Main Session 决策；推断 candidate 走 Eval gate + LLM assessor
+- **授权 Gate 单一来源**：Router 的 accept 路径也会重算 gate，非白名单 actor 即使配了 LLM 也被拒
+- **订阅扇出**：ended Ticket 收到人类留言自动 resume 并生成 Input；bot/CI 与 stopped Ticket 不唤醒
+- Attention 答案作为 `attention_answer` Input 回传 Executor，形成连续闭环
+- Effect/outbound 持久重试：2s→翻倍→60s（channel 5s→300s），按 Ticket 保序，3 次失败写 `system.problem`
+- Eval 失败重排队 2 次后置 unavailable；delivered candidate 超过 deadline 自动过期
+- Policy 变更通知 live Ticket 并重校验 Mandate（失效则要求交回人工）
+- **PR 生命周期**：`ready` 且存在开放 PR → `person/review`；merged/closed 才结束 Ticket
+- **Watchdog 只读巡检**：failed/stuck effect、person 等待、未分配 Ticket、僵死 Assignment、过期 candidate
+- **Source 轮询 + read_position**：首轮建立基线不回灌历史；拉取失败游标不前进，下轮重试同一窗口
 - Candidate priority + aging
-- Project 级 worker slot
+- Project 级 worker slot；人类显式请求额外保留 1 个专用 slot，主动工作不得占用
+- 注意力指标：open/answered/cancelled 与按 Ticket 的待回答分布
 - Approval 风险分类；destructive 需 `ack_destructive`
 - Steer 支持运行中 worker
 - GitHub Channel 默认 dry-run
+
+## 新增接口
+
+```http
+GET  /api/v1/superagent/watchdog            # 只读巡检报告
+GET  /api/v1/superagent/attention-metrics   # 注意力指标
+POST /api/v1/superagent/sources/{id}/poll   # 手动轮询一个 Source
+```
+
+长驻 pass：effect 1s、Router 5s、recovery 15s、watchdog 60s、source poll 60s（仅 `config.poll` 为真的 Source）。
 
 ## 可体验路径
 
@@ -82,17 +103,19 @@ Invoke-WebRequest 'http://127.0.0.1:8420/api/v1/webhooks/github' -Method Post `
 ```powershell
 uv run ruff check .
 uv run mypy lofri
-uv run pytest -q                  # 197 passed
+uv run pytest -q                  # 240 passed
 uv run lofri selfcheck
 cd web; pnpm build
 ```
 
 ## 已知限制
 
-1. 公网 GitHub webhook 需要公网 URL；本机使用同格式 HMAC 签名请求。
-2. PR/CI 完整生命周期未建模，`ready` Report 直接结束 Ticket。
-3. Recover 不自动重启 Executor，需要 retry。
+1. 公网 GitHub webhook 需要公网 URL；本机使用同格式 HMAC 签名请求。无公网时可用 Source 轮询（`config.poll=true`）作为主动性入口。
+2. PR 生命周期已建模（opened/closed/reopened + merged）；CI check 状态仍未建模。
+3. recovery pass 会重启可恢复的 Executor；`at_most_once` 工具恢复后置 `unknown`，绝不自动重试。
 4. GitHub Channel 默认 dry-run；无 Feishu/IM adapter。
 5. Main Session 工具集有限：read/note/reply/route，尚无完整 eval 工具。
 6. Worker 仍可能生成额外文件；goal 明确限制路径时工具层会拒绝越界写入，通用任务仍需人工检查产物。
 7. Docker 可用、OS sandbox 不可用时按 fail-closed 选择。
+8. Watchdog 只报告不修复；恢复与重试仍由 effect 队列和 lease recovery 负责。
+9. Source 轮询按 `read_position` 增量拉取，单轮默认最多 50 个 thread（`poll_max_threads` 可调）；游标只在整窗 ingest 成功后前进。

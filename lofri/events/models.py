@@ -46,6 +46,7 @@ class EventType(StrEnum):
     CONTEXT_COMPACTED = "context.compacted"
     BUDGET_WARNING = "budget.warning"
     BUDGET_EXHAUSTED = "budget.exhausted"
+    BUDGET_UPDATED = "budget.updated"
     ARTIFACT_CREATED = "artifact.created"
     USER_MESSAGE = "user.message"
     USER_CANCEL = "user.cancel"

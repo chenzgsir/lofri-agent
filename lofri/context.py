@@ -10,6 +10,17 @@ from typing import Any
 DEFAULT_MAX_CHARS = 120_000
 MAX_TOOL_CHARS = 8_000
 MIN_TAIL_MESSAGES = 6
+CHARS_PER_TOKEN = 4
+
+
+def estimate_tokens(
+    messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None
+) -> int:
+    """Approximate prompt size before paying for a call; the vendor's count rules."""
+    chars = sum(_size(message) for message in messages)
+    if tools:
+        chars += len(json.dumps(tools, ensure_ascii=False))
+    return chars // CHARS_PER_TOKEN
 
 
 def _size(message: dict[str, Any]) -> int:

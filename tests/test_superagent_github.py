@@ -1,15 +1,59 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from lofri.llm.client import LLMResponse
 from lofri.service.thread_service import ThreadService
 from lofri.store.db import Database
 from lofri.superagent import SuperagentService, TicketState
 from lofri.superagent.github_source import handle_github_event
+from lofri.superagent.main_session import MainSession
 from lofri.superagent.router import RouterEngine
+
+
+class _AlwaysAcceptLLM:
+    """A model that tries to accept every candidate it is shown."""
+
+    name = "fake"
+    model = "fake"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def chat(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
+        del tools
+        self.calls += 1
+        card = json.loads(messages[-1]["content"])
+        return LLMResponse(
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_route",
+                        "type": "function",
+                        "function": {
+                            "name": "route",
+                            "arguments": json.dumps(
+                                {
+                                    "decisions": [
+                                        {
+                                            "candidate_id": card["candidate"]["id"],
+                                            "kind": "accept",
+                                            "reason": "model wants the work",
+                                        }
+                                    ]
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+        )
 
 
 @pytest.fixture()
@@ -78,6 +122,51 @@ def test_issue_webhook_creates_ticket_assignment_and_reply(
     assert router.main_session()["session"]["id"]
 
 
+def test_pull_request_merged_webhook_ends_ticket(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    source_id = _source(sa, service, tmp_path)
+    source = sa.get_source(source_id)
+    opened = handle_github_event(
+        sa,
+        service,
+        source,
+        _issue_payload(),
+        event="issues",
+        delivery_id="pr-flow-1",
+    )
+    ticket_id = str(opened["ticket_id"])
+    assignment = opened["assignment"]
+    assert assignment is not None
+    sa.report(
+        assignment["assignment_id"],
+        kind="ready",
+        summary="implemented",
+        payload={"pull_request": {"repo": "owner/repo", "number": 7}},
+    )
+    # ready alone must not end a Ticket whose PR is still open.
+    assert sa.get_ticket(ticket_id)["state"] == TicketState.OPEN.value
+    assert sa.get_ticket(ticket_id)["stage"] == "person/review"
+
+    merged = handle_github_event(
+        sa,
+        service,
+        source,
+        {
+            "action": "closed",
+            "pull_request": {"number": 7, "merged": True, "title": "Fix login"},
+            "repository": {"full_name": "owner/repo"},
+        },
+        event="pull_request",
+        delivery_id="pr-flow-2",
+    )
+    assert merged["ok"] is True
+    assert merged["pull_request"]["outcome"] == "pr_merged"
+    ticket = sa.get_ticket(ticket_id)
+    assert ticket["state"] == TicketState.ENDED.value
+    assert ticket["outcome"] == "pr_merged"
+
+
 def test_issue_webhook_ignores_non_allowlisted_actor(
     sa: SuperagentService, service: ThreadService, tmp_path: Path
 ) -> None:
@@ -92,6 +181,89 @@ def test_issue_webhook_ignores_non_allowlisted_actor(
         delivery_id="delivery-2",
     )
     assert result["ignored"] == "not admitted: mallory"
+    assert sa.list_tickets() == []
+
+
+def test_main_session_cannot_accept_non_allowlisted_actor(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    source_id = _source(sa, service, tmp_path)
+    source = sa.get_source(source_id)
+    llm = _AlwaysAcceptLLM()
+    session = MainSession(sa.db, RouterEngine(sa.db, sa), llm=llm)
+    result = handle_github_event(
+        sa,
+        service,
+        source,
+        _issue_payload(actor="mallory"),
+        event="issues",
+        delivery_id="delivery-gate-1",
+        main_session=session,
+    )
+    assert result["ignored"] == "not admitted: mallory"
+    assert sa.list_tickets() == []
+    assert llm.calls == 0
+
+
+def test_main_session_accepts_allowlisted_actor(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    source_id = _source(sa, service, tmp_path)
+    source = sa.get_source(source_id)
+    llm = _AlwaysAcceptLLM()
+    session = MainSession(sa.db, RouterEngine(sa.db, sa), llm=llm)
+    result = handle_github_event(
+        sa,
+        service,
+        source,
+        _issue_payload(actor="alice"),
+        event="issues",
+        delivery_id="delivery-gate-2",
+        main_session=session,
+    )
+    assert result["ticket_id"]
+    assert llm.calls == 1
+    assert sa.get_ticket(str(result["ticket_id"]))["state"] == TicketState.OPEN.value
+
+
+def test_router_accept_refuses_claimed_explicit_strength(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    source_id = _source(sa, service, tmp_path)
+    thread_id = sa.create_thread(source_id, "owner/repo#9", "Issue #9")
+    trigger_id = sa.ingest_trigger(
+        thread_id,
+        external_id="gate-3",
+        kind="issues",
+        actor="mallory",
+        payload={"title": "claimed explicit"},
+    )["trigger_id"]
+    router = RouterEngine(sa.db, sa)
+    candidate = router.enqueue_candidate(trigger_id, strength="explicit")
+    result = router.route(candidate["candidate_id"], kind="accept", reason="model accept")
+    assert result["kind"] == "ignore"
+    assert result["ticket_id"] is None
+    assert sa.list_tickets() == []
+
+
+def test_main_session_decision_refuses_non_allowlisted_candidate(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    source_id = _source(sa, service, tmp_path)
+    thread_id = sa.create_thread(source_id, "owner/repo#10", "Issue #10")
+    trigger_id = sa.ingest_trigger(
+        thread_id,
+        external_id="gate-4",
+        kind="issues",
+        actor="mallory",
+        payload={"title": "queued elsewhere"},
+    )["trigger_id"]
+    router = RouterEngine(sa.db, sa)
+    candidate = router.enqueue_candidate(trigger_id, strength="explicit")
+    llm = _AlwaysAcceptLLM()
+    session = MainSession(sa.db, router, llm=llm)
+    result = session.decide_candidate(str(candidate["candidate_id"]))
+    assert result["kind"] == "ignore"
     assert sa.list_tickets() == []
 
 
@@ -264,3 +436,41 @@ def test_worktree_source_creates_isolated_executor_project(
     )
     assert follow_up["ticket_id"] == result["ticket_id"]
     assert follow_up["assignment"] is None
+
+
+def test_missing_project_reports_problem_instead_of_raising(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    """A legacy Source pointing at a missing project must not strand an Assignment."""
+    from lofri.store import repo_superagent
+
+    service.ensure_project("demo", tmp_path / "workspace")
+    with service.db.transaction() as conn:
+        source_id = repo_superagent.create_source(
+            conn,
+            kind="github",
+            name="owner/repo",
+            config={"repo": "owner/repo", "project": "ghost", "reply": False},
+        )
+    policy = sa.create_policy("observe", [])
+    sa.set_source_policy(source_id, policy, allowed=["alice"], bots=[], admission={})
+
+    result = handle_github_event(
+        sa,
+        service,
+        sa.get_source(source_id),
+        _issue_payload(),
+        event="issues",
+        delivery_id="ghost-project-1",
+    )
+    assert result["ok"] is True
+    assert result["assignment"] is None
+    assert "ghost" in str(result["assignment_error"])
+    ticket_id = str(result["ticket_id"])
+    ticket = sa.get_ticket(ticket_id)
+    assert ticket["state"] == TicketState.OPEN.value
+    assert ticket["stage"] == "person/blocked"
+    detail = sa.ticket_detail(ticket_id)
+    assert detail["assignments"]
+    assert all(item["state"] == "ended" for item in detail["assignments"])
+    assert any(event["type"] == "system.problem" for event in detail["events"])

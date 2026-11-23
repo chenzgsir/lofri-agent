@@ -348,6 +348,20 @@ def sandbox_status() -> dict[str, Any]:
     }
 
 
+def _unavailable_hint(configured: str) -> str:
+    if configured == "os" and sys.platform == "win32":
+        remedy = (
+            "docker is available here, so use `lofri project set <name> --sandbox docker`"
+            if DockerSandbox().available
+            else "install Docker Desktop for a real boundary"
+        )
+        return (
+            "the OS sandbox needs Linux bubblewrap or macOS Seatbelt, which do not "
+            f"exist on Windows; {remedy}"
+        )
+    return "install it or switch project policy"
+
+
 def resolve_sandbox(policy: dict[str, Any] | None = None) -> Sandbox:
     """Resolve backend from project policy/env with trust-level enforcement."""
     policy = policy or {}
@@ -373,6 +387,6 @@ def resolve_sandbox(policy: dict[str, Any] | None = None) -> Sandbox:
     if not sandbox.available:
         raise SandboxUnavailable(
             f"sandbox backend '{configured}' is unavailable on {sys.platform}; "
-            "install it or switch project policy"
+            + _unavailable_hint(configured)
         )
     return sandbox

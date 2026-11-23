@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -13,6 +14,7 @@ import typer
 from lofri import __version__
 from lofri.config import Settings, get_settings
 from lofri.errors import (
+    ConfigError,
     LeaseLost,
     LofriError,
     SimulatedCrash,
@@ -25,15 +27,20 @@ from lofri.llm.registry import (
     PROVIDERS,
     find_model,
     get_provider,
+    load_pricing,
+    model_price,
     preference_path,
+    pricing_path,
     provider_ids,
     resolve_config,
     save_preference,
+    save_price,
 )
 from lofri.runner.fake import FakeRunner
-from lofri.runner.supervisor import WorkerSupervisor
-from lofri.service.capabilities import preflight_task
+from lofri.runner.supervisor import DEFAULT_MAX_STEPS, WorkerSupervisor
+from lofri.service.capabilities import preflight_task, prepare_run
 from lofri.service.command_risk import classify_command
+from lofri.service.state_machine import is_terminal
 from lofri.service.thread_service import ThreadService, service_for
 from lofri.store.migrate import current_version
 
@@ -75,6 +82,12 @@ def _short(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
+_FOLLOW_HINTS = {
+    "WAITING_APPROVAL": "  ->  lofri approvals",
+    "SUSPENDED": "  ->  lofri resume {thread_id} --budget-tokens N",
+}
+
+
 @contextmanager
 def _service() -> Iterator[ThreadService]:
     settings = get_settings()
@@ -95,8 +108,12 @@ def _print_thread(service: ThreadService, thread_id: str, *, events: int = 20) -
     typer.echo(f"title    {thread['title']}")
     typer.echo(f"project  {thread['project_name']}")
     typer.echo(f"status   {thread['status']}  (attempt {thread['attempt']})")
+    usage = service.usage_summary(thread_id)
+    cost = f"${usage['usd']:.4f}" if usage["priced"] else "unpriced"
+    typer.echo(f"tokens   {thread['used_tokens']} / {thread['budget_tokens']}  ({cost})")
     typer.echo(
-        f"tokens   {thread['used_tokens']}  (${float(thread['used_usd']):.4f})"
+        f"budget   usd {float(thread['used_usd']):.4f} / {float(thread['budget_usd']):.4f}"
+        f"   wall {thread['max_wall_seconds']}s"
     )
     typer.echo(f"created  {thread['created_at']}")
     if thread["error"]:
@@ -221,7 +238,11 @@ def project_set(
         typer.echo("nothing to update")
         return
     with _service() as service:
-        policy = service.update_project_policy(name, updates)
+        try:
+            policy = service.update_project_policy(name, updates)
+        except LofriError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
     typer.echo(json.dumps(policy, ensure_ascii=False))
 
 
@@ -250,6 +271,21 @@ def submit(
         "--isolate/--no-isolate",
         help="Create an isolated workspace for this thread.",
     ),
+    budget_tokens: int = typer.Option(
+        200_000, "--budget-tokens", help="Suspend the thread once this many tokens are spent."
+    ),
+    budget_usd: float = typer.Option(
+        0.0, "--budget-usd", help="Suspend once this cost is reached (0 = no cost cap)."
+    ),
+    max_wall_seconds: int = typer.Option(
+        1800, "--max-wall-seconds", help="Suspend after this many seconds of running (0 = no cap)."
+    ),
+    max_steps: int | None = typer.Option(
+        None,
+        "--max-steps",
+        min=1,
+        help="Step cap for the whole task, honoured by the scheduler (default: run's own).",
+    ),
 ) -> None:
     """Submit a thread (task)."""
     with _service() as service:
@@ -259,8 +295,51 @@ def submit(
             goal=input_text or title,
             priority=priority,
             isolate_workspace=isolate_workspace,
+            budget_tokens=budget_tokens,
+            budget_usd=budget_usd,
+            max_wall_seconds=max_wall_seconds,
+            max_steps=max_steps or 0,
         )
         typer.echo(thread_id)
+
+
+@app.command()
+def resume(
+    thread_id: str = typer.Argument(..., help="Thread id."),
+    budget_tokens: int | None = typer.Option(
+        None, "--budget-tokens", help="New token cap (must exceed what was spent)."
+    ),
+    budget_usd: float | None = typer.Option(
+        None, "--budget-usd", help="New cost cap (must exceed what was spent)."
+    ),
+    max_wall_seconds: int | None = typer.Option(
+        None, "--max-wall-seconds", help="New wall-clock cap for the next run."
+    ),
+    max_steps: int | None = typer.Option(
+        None, "--max-steps", help="New step cap (must exceed the steps already taken)."
+    ),
+    run_now: bool = typer.Option(
+        True, "--run/--no-run", help="Start the thread immediately after requeueing."
+    ),
+) -> None:
+    """Top up the budget of a SUSPENDED thread and requeue it."""
+    with _service() as service:
+        try:
+            status = service.resume(
+                thread_id,
+                budget_tokens=budget_tokens,
+                budget_usd=budget_usd,
+                max_wall_seconds=max_wall_seconds,
+                max_steps=max_steps,
+            )
+        except LofriError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+    typer.echo(f"{thread_id}  {status}")
+    if run_now:
+        _run_thread(thread_id)
+    else:
+        typer.echo(f"next: lofri run {thread_id}")
 
 
 def _apply_llm_overrides(
@@ -297,7 +376,9 @@ def run(
     in_process: bool = typer.Option(
         False, "--in-process", help="Use the in-process fake runner (implies --fake)."
     ),
-    max_steps: int = typer.Option(12, "--max-steps", help="Agent step budget."),
+    max_steps: int | None = typer.Option(
+        None, "--max-steps", help="Agent step budget (default: the thread's saved cap)."
+    ),
     provider: str | None = typer.Option(None, "--provider", help="Override LLM provider."),
     model: str | None = typer.Option(None, "--model", help="Override model id."),
     heartbeat: float = typer.Option(5.0, "--heartbeat", help="Worker ping interval (seconds)."),
@@ -306,6 +387,33 @@ def run(
     ),
 ) -> None:
     """Run a thread with the LLM agent loop (default) or the fake worker."""
+    _run_thread(
+        thread_id,
+        steps=steps,
+        crash_after=crash_after,
+        fake=fake,
+        in_process=in_process,
+        max_steps=max_steps,
+        provider=provider,
+        model=model,
+        heartbeat=heartbeat,
+        timeout=timeout,
+    )
+
+
+def _run_thread(
+    thread_id: str,
+    *,
+    steps: int = 3,
+    crash_after: int | None = None,
+    fake: bool = False,
+    in_process: bool = False,
+    max_steps: int | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    heartbeat: float = 5.0,
+    timeout: float = 120.0,
+) -> None:
     settings = get_settings()
     settings = _apply_llm_overrides(settings, provider, model)
     with _service() as service:
@@ -327,6 +435,17 @@ def run(
             return
 
         mode = "fake" if fake else "agent"
+        try:
+            plan = prepare_run(service, thread_id, settings=settings)
+        except LofriError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        if max_steps is None:
+            saved = service.get_thread(thread_id)
+            max_steps = int(saved["max_steps"]) if saved is not None else 0
+        # An explicit cap is the user's ceiling; the plan only lifts the default.
+        if max_steps <= 0:
+            max_steps = max(DEFAULT_MAX_STEPS, plan.recommended_max_steps)
         llm = None
         if mode == "agent":
             try:
@@ -355,8 +474,7 @@ def run(
         try:
             status = supervisor.run()
         except WorkerCrashed as exc:
-            typer.echo(f"CRASHED: {exc} (exit code {exc.exit_code})", err=True)
-            typer.echo("state is RUNNING; run `lofri recover --force`.", err=True)
+            typer.echo(f"CRASHED: {exc}", err=True)
             raise typer.Exit(code=3) from exc
         except WorkerTimeout as exc:
             typer.echo(f"TIMEOUT: {exc}", err=True)
@@ -388,6 +506,65 @@ def recover(
 
 
 @app.command()
+def scheduler(
+    interval: float = typer.Option(2.0, "--interval", help="Seconds between dispatch ticks."),
+    max_concurrent: int = typer.Option(2, "--max-concurrent", help="Threads running at once."),
+    once: bool = typer.Option(False, "--once", help="Dispatch one batch, wait for it, exit."),
+) -> None:
+    """Start PENDING threads by priority (resident; `lofri web` already does this)."""
+    from lofri.scheduler.dispatch import Scheduler
+    from lofri.server.runs import RunManager
+    from lofri.superagent.passes import PassRunner
+
+    settings = get_settings()
+    with _service() as service:
+        manager = RunManager(service, settings)
+        dispatch = Scheduler(service, manager, max_concurrent=max_concurrent)
+        if once:
+            started = dispatch.tick()
+            for thread_id in started:
+                typer.echo(f"dispatched {thread_id}")
+            for thread_id, reason in dispatch.blocked.items():
+                typer.echo(f"blocked {thread_id}: {reason}", err=True)
+            for thread_id in started:
+                record = manager.wait(thread_id, timeout_s=settings.worker_timeout_s + 60)
+                state = record.state if record is not None else "unknown"
+                typer.echo(f"{thread_id}  {state}")
+            if not started:
+                typer.echo("nothing to dispatch")
+            return
+
+        announced: set[str] = set()
+
+        def _tick() -> list[str]:
+            started = dispatch.tick()
+            for thread_id in started:
+                typer.echo(f"dispatched {thread_id}")
+            for thread_id, reason in dispatch.blocked.items():
+                if thread_id not in announced:
+                    announced.add(thread_id)
+                    typer.echo(f"blocked {thread_id}: {reason}", err=True)
+            return started
+
+        runner = PassRunner(_tick, interval_s=interval)
+        recovery = PassRunner(service.recover, interval_s=15.0)
+        runner.start()
+        recovery.start()
+        typer.echo(
+            f"scheduler: max_concurrent={max_concurrent} interval={interval}s"
+            f" home={settings.home}"
+        )
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            typer.echo(f"stopping; dispatched {dispatch.dispatched} thread(s)")
+        finally:
+            runner.stop()
+            recovery.stop()
+
+
+@app.command()
 def show(
     thread_id: str = typer.Argument(..., help="Thread id."),
     events: int = typer.Option(20, "--events", help="How many events to print."),
@@ -395,6 +572,52 @@ def show(
     """Show thread detail, steps, artifacts and recent events."""
     with _service() as service:
         _print_thread(service, thread_id, events=events)
+
+
+@app.command()
+def follow(
+    thread_id: str = typer.Argument(..., help="Thread id."),
+    after_seq: int = typer.Option(0, "--after-seq", help="Resume from this event seq."),
+    interval: float = typer.Option(0.4, "--interval", help="Seconds between polls."),
+    width: int = typer.Option(160, "--width", help="Truncate each payload to this width."),
+) -> None:
+    """Stream a thread's events live until it reaches a terminal state."""
+    with _service() as service:
+        thread = service.get_thread(thread_id)
+        if thread is None:
+            typer.echo(f"error: thread not found: {thread_id}", err=True)
+            raise typer.Exit(code=2)
+        last = after_seq
+        seen = str(thread["status"])
+        typer.echo(f"following {thread_id} from seq {last} (status {seen})")
+        parked = _FOLLOW_HINTS.get(seen, "").format(thread_id=thread_id)
+        if parked:
+            typer.echo(f"-- {seen}{parked}")
+        try:
+            while True:
+                events = service.list_events(thread_id, after_seq=last, limit=200)
+                for event in events:
+                    last = event.seq
+                    payload = json.dumps(event.payload, ensure_ascii=False)
+                    typer.echo(
+                        f"  [{event.seq:>4}] {event.type:<28} {_short(payload, width)}"
+                    )
+                thread = service.get_thread(thread_id)
+                if thread is None:
+                    return
+                status = str(thread["status"])
+                if is_terminal(status) and not events:
+                    typer.echo(f"{thread_id}  {status}")
+                    return
+                if status != seen:
+                    seen = status
+                    hint = _FOLLOW_HINTS.get(status, "").format(thread_id=thread_id)
+                    typer.echo(f"-- {status}{hint}")
+                time.sleep(max(0.05, interval))
+        except KeyboardInterrupt:
+            typer.echo(
+                f"stopped at seq {last}; resume: lofri follow {thread_id} --after-seq {last}"
+            )
 
 
 @app.command("ls")
@@ -626,6 +849,63 @@ def llm_test(
     )
 
 
+@llm_app.command("pricing")
+def llm_pricing(
+    model: str | None = typer.Argument(None, help="Model id to price (omit to list)."),
+    input_usd: float | None = typer.Option(
+        None, "--input", help="USD per 1M input tokens."
+    ),
+    output_usd: float | None = typer.Option(
+        None, "--output", help="USD per 1M output tokens."
+    ),
+) -> None:
+    """Show or set USD prices per 1M tokens; unpriced models report no cost."""
+    settings = get_settings()
+    if model is not None and input_usd is not None and output_usd is not None:
+        if input_usd < 0 or output_usd < 0:
+            typer.echo("error: prices must be >= 0", err=True)
+            raise typer.Exit(code=2)
+        path = save_price(
+            settings.home,
+            model,
+            input_usd_per_mtok=input_usd,
+            output_usd_per_mtok=output_usd,
+        )
+        typer.echo(f"saved {model}: input={input_usd} output={output_usd} USD/1M -> {path}")
+        return
+
+    prices = load_pricing(settings.home)
+    if model is not None:
+        price = model_price(model, settings.home)
+        if price is None:
+            typer.echo(f"{model}  unpriced")
+            return
+        typer.echo(f"{model}  input={price[0]} output={price[1]} USD/1M")
+        return
+
+    hint = "unpriced (cost reads 0; set `lofri llm pricing <model> --input X --output Y`)"
+    typer.echo(f"file     {pricing_path(settings.home)}")
+    try:
+        resolved = resolve_config(settings, require_key=False)
+    except ConfigError:
+        typer.echo("current  no LLM selected")
+    else:
+        current = model_price(resolved.model, settings.home)
+        typer.echo(
+            f"current  {resolved.model}  "
+            + (
+                f"input={current[0]} output={current[1]} USD/1M"
+                if current is not None
+                else hint
+            )
+        )
+    if not prices:
+        typer.echo("no user prices set")
+        return
+    for name, entry in sorted(prices.items()):
+        typer.echo(f"  {name:<32} input={entry['input']} output={entry['output']}")
+
+
 @app.command()
 def approvals(
     status: str = typer.Option("pending", "--status", help="pending/approved/rejected"),
@@ -707,6 +987,11 @@ def approve(
         "--ack-destructive",
         help="Required to approve a destructive command.",
     ),
+    auto_run: bool = typer.Option(
+        True,
+        "--auto-run/--no-auto-run",
+        help="Resume the thread right after the decision (same as the web API).",
+    ),
 ) -> None:
     """Approve or reject a pending tool call."""
     with _service() as service:
@@ -736,7 +1021,10 @@ def approve(
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(code=2) from exc
     typer.echo(f"{result['thread_id']}  {result['thread_status']}")
-    typer.echo(f"next: lofri run {result['thread_id']}")
+    if not auto_run:
+        typer.echo(f"next: lofri run {result['thread_id']}")
+        return
+    _run_thread(str(result["thread_id"]))
 
 
 @app.command()
@@ -744,6 +1032,11 @@ def web(
     host: str = typer.Option("127.0.0.1", "--host", help="Bind host."),
     port: int = typer.Option(8420, "--port", help="Bind port."),
     open_browser: bool = typer.Option(False, "--open", help="Open the UI in a browser."),
+    auto_schedule: bool = typer.Option(
+        True,
+        "--scheduler/--no-scheduler",
+        help="Auto-start PENDING threads by priority while the server runs.",
+    ),
 ) -> None:
     """Start the local web API + UI (http://127.0.0.1:8420)."""
     import uvicorn
@@ -752,7 +1045,9 @@ def web(
 
     settings = get_settings()
     settings.ensure_dirs()
-    application = create_app(settings=settings, enable_passes=True)
+    application = create_app(
+        settings=settings, enable_passes=True, enable_scheduler=auto_schedule
+    )
     url = f"http://{host}:{port}"
     typer.echo(f"Lofri web: {url}")
     typer.echo(f"API docs:  {url}/api/docs")

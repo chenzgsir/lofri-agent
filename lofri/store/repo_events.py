@@ -64,6 +64,16 @@ def list_events(
     return [Event.from_row(row) for row in conn.execute(sql, tuple(params)).fetchall()]
 
 
+def latest_event(
+    conn: sqlite3.Connection, thread_id: str, type: str
+) -> Event | None:
+    row = conn.execute(
+        "SELECT * FROM events WHERE thread_id = ? AND type = ? ORDER BY seq DESC LIMIT 1",
+        (thread_id, type),
+    ).fetchone()
+    return Event.from_row(row) if row is not None else None
+
+
 def count_events(conn: sqlite3.Connection, thread_id: str) -> int:
     row = conn.execute(
         "SELECT COUNT(*) AS n FROM events WHERE thread_id = ?", (thread_id,)

@@ -54,6 +54,19 @@ class SuperagentService:
     ) -> str:
         if kind not in SOURCE_KINDS:
             raise ValueError(f"unsupported source kind: {kind}")
+        settings = config or {}
+        project_name = str(settings.get("project") or "")
+        worktree_mode = bool(
+            settings.get("worktree_root") and settings.get("repo_workspace")
+        )
+        # Worktree sources create their own project per Ticket, so only an
+        # explicitly named project has to exist up front.
+        if (
+            project_name
+            and not worktree_mode
+            and self.threads.get_project_by_name(project_name) is None
+        ):
+            raise NotFoundError(f"project not found: {project_name}")
         with self.db.transaction() as conn:
             if repo.get_source_by_name(conn, name) is not None:
                 raise ConflictError(f"source already exists: {name}")
@@ -109,6 +122,27 @@ class SuperagentService:
             "admission": admission if isinstance(admission, dict) else {},
         }
 
+    def record_source_poll(
+        self, source_id: str, *, position: str, ingested: int
+    ) -> dict[str, Any]:
+        """Advance a Source cursor; only called after the window was ingested."""
+        with self.db.transaction() as conn:
+            if repo.get_source(conn, source_id) is None:
+                raise NotFoundError(f"source not found: {source_id}")
+            repo.set_source_position(conn, source_id, position)
+            repo.add_event(
+                conn,
+                ticket_id=None,
+                thread_id=None,
+                type="source.polled",
+                payload={
+                    "source_id": source_id,
+                    "read_position": position,
+                    "ingested": ingested,
+                },
+            )
+        return {"source_id": source_id, "read_position": position, "ingested": ingested}
+
     def publish_policy(
         self, mode: str, rules: list[dict[str, Any]] | None = None
     ) -> int:
@@ -139,7 +173,46 @@ class SuperagentService:
                 type="policy.published",
                 payload={"version": version, "mode": mode},
             )
+            self._notify_policy_change(conn, version, mode)
             return version
+
+    def _notify_policy_change(self, conn: Any, version: int, mode: str) -> None:
+        """Tell every live Ticket about the new Policy and revalidate its Mandate."""
+        for ticket in repo.list_tickets(conn, state=TicketState.OPEN.value):
+            ticket_id = str(ticket["id"])
+            valid = self._mandate_valid(conn, ticket)
+            repo.add_event(
+                conn,
+                ticket_id=ticket_id,
+                thread_id=None,
+                type="policy.changed",
+                payload={"version": version, "mode": mode, "mandate_valid": valid},
+            )
+            body = (
+                f"Policy changed to version {version} (mode={mode}). "
+                + (
+                    "Your mandate is still valid."
+                    if valid
+                    else "Your mandate is no longer valid: stop and hand back to a person."
+                )
+            )
+            input_id = repo_router.create_input(
+                conn,
+                ticket_id=ticket_id,
+                kind="policy_change",
+                payload={
+                    "version": version,
+                    "mode": mode,
+                    "mandate_valid": valid,
+                    "body": body,
+                },
+            )
+            repo_router.enqueue_effect(
+                conn,
+                kind="delivery",
+                key=f"input:{input_id}",
+                payload={"ticket_id": ticket_id, "input_id": input_id},
+            )
 
     def source_allowed(self, source_id: str) -> list[str]:
         policy = self.latest_policy()
@@ -297,7 +370,97 @@ class SuperagentService:
                 actor=actor or "system",
                 payload={"trigger_id": trigger_id, "kind": kind},
             )
+            self._fan_out(conn, trigger_id, thread, payload or {})
             return {"trigger_id": trigger_id, "created": True}
+
+    def _is_bot(self, conn: Any, source_id: str, actor: str) -> bool:
+        if not actor:
+            return False
+        if actor.endswith("[bot]"):
+            return True
+        policy = repo.latest_policy(conn)
+        if policy is None:
+            return False
+        _allowed, bots, _admission = self._source_policy(
+            conn, source_id, int(policy["version"])
+        )
+        return actor in bots
+
+    def _fan_out(
+        self,
+        conn: Any,
+        trigger_id: str,
+        thread: Any,
+        payload: dict[str, Any],
+    ) -> None:
+        """Deliver a Trigger to subscribed Tickets as an Input, without an Eval.
+
+        A human follow-up may resume an ended Ticket; bots and stopped Tickets
+        never do, and an invalid Mandate blocks the resume instead of the intake.
+        """
+        trigger = repo.get_trigger(conn, trigger_id)
+        assert trigger is not None
+        actor = str(trigger["actor"] or "")
+        bot = self._is_bot(conn, str(thread["source_id"]), actor)
+        for subscription in repo.list_subscriptions_by_thread(conn, str(thread["id"])):
+            ticket = repo.get_ticket(conn, str(subscription["ticket_id"]))
+            if ticket is None:
+                continue
+            ticket_id = str(ticket["id"])
+            if ticket["state"] == TicketState.ENDED.value:
+                if bot or ticket["outcome"] == "stopped":
+                    continue
+                if not self._mandate_valid(conn, ticket):
+                    continue
+                repo.update_ticket(
+                    conn,
+                    ticket_id,
+                    state=ticket_transition(TicketState.ENDED, "resume").value,
+                    stage=TicketStage.WORKING_QUEUED.value,
+                    outcome=None,
+                    ended_at=None,
+                )
+                repo.add_event(
+                    conn,
+                    ticket_id=ticket_id,
+                    thread_id=str(thread["id"]),
+                    type="ticket.resumed",
+                    actor=actor or "system",
+                    payload={
+                        "previous_outcome": ticket["outcome"],
+                        "trigger_id": trigger_id,
+                    },
+                )
+            input_id = repo_router.create_input(
+                conn,
+                ticket_id=ticket_id,
+                trigger_id=trigger_id,
+                kind="context" if subscription["context_only"] else "trigger",
+                payload={
+                    "title": payload.get("title") or thread["title"],
+                    "body": payload.get("body") or "",
+                    "actor": actor,
+                    "follow_up": True,
+                },
+            )
+            repo_router.enqueue_effect(
+                conn,
+                kind="delivery",
+                key=f"input:{input_id}",
+                payload={
+                    "ticket_id": ticket_id,
+                    "trigger_id": trigger_id,
+                    "input_id": input_id,
+                },
+            )
+            repo.add_event(
+                conn,
+                ticket_id=ticket_id,
+                thread_id=str(thread["id"]),
+                type="input.created",
+                actor=actor or "system",
+                payload={"input_id": input_id, "trigger_id": trigger_id},
+            )
 
     # -------------------------------------------------------------------- evals
     def _source_policy(
@@ -344,6 +507,49 @@ class SuperagentService:
         valid_rules = [rule for rule in rules if isinstance(rule, dict)]
         return self.assessor.assess(valid_rules, text)
 
+    def _admission(
+        self,
+        conn: Any,
+        trigger: Any,
+        thread: Any,
+        policy: Any,
+    ) -> tuple[str | None, str, list[str], str]:
+        """Host-side admission: the gate owns strength, never the caller."""
+        strength, reason = self._gate(conn, trigger, thread, policy)
+        decision = "ignore"
+        matched_rules: list[str] = []
+        if strength == "explicit":
+            decision = "accept"
+        elif strength == "inferred":
+            mode = str(policy["mode"])
+            matched_rules = self._assess(policy, trigger)
+            if not matched_rules:
+                reason = "assessment: no rule matched"
+            elif mode == "off":
+                reason = "accept mode off"
+            elif mode == "observe":
+                reason = "would accept (observe mode)"
+            elif mode == "auto":
+                decision = "accept"
+            else:
+                reason = f"unknown accept mode: {mode}"
+        return strength, decision, matched_rules, reason
+
+    def gate_strength(self, trigger_id: str) -> tuple[str | None, str]:
+        """Deterministic admission strength of a Trigger under the current Policy."""
+        with self.db.transaction() as conn:
+            trigger = repo.get_trigger(conn, trigger_id)
+            if trigger is None:
+                raise NotFoundError(f"trigger not found: {trigger_id}")
+            thread = repo.get_thread(conn, str(trigger["thread_id"]))
+            assert thread is not None
+            policy = repo.latest_policy(conn)
+            if policy is None:
+                version = repo.create_policy(conn, mode="observe", rules=[])
+                policy = repo.get_policy(conn, version)
+            assert policy is not None
+            return self._gate(conn, trigger, thread, policy)
+
     def evaluate_with_policy(self, trigger_id: str) -> dict[str, Any]:
         """Deterministic gate + rule assessment + accept mode."""
         with self.db.transaction() as conn:
@@ -366,24 +572,9 @@ class SuperagentService:
                 version = repo.create_policy(conn, mode="observe", rules=[])
                 policy = repo.get_policy(conn, version)
             assert policy is not None
-            strength, reason = self._gate(conn, trigger, thread, policy)
-            decision = "ignore"
-            matched_rules: list[str] = []
-            if strength == "explicit":
-                decision = "accept"
-            elif strength == "inferred":
-                mode = str(policy["mode"])
-                matched_rules = self._assess(policy, trigger)
-                if not matched_rules:
-                    reason = "assessment: no rule matched"
-                elif mode == "off":
-                    reason = "accept mode off"
-                elif mode == "observe":
-                    reason = "would accept (observe mode)"
-                elif mode == "auto":
-                    decision = "accept"
-                else:
-                    reason = f"unknown accept mode: {mode}"
+            strength, decision, matched_rules, reason = self._admission(
+                conn, trigger, thread, policy
+            )
             eval_id = repo.create_eval(
                 conn,
                 thread_id=str(thread["id"]),
@@ -502,12 +693,17 @@ class SuperagentService:
                 version = repo.create_policy(conn, mode="observe", rules=[])
                 policy = repo.get_policy(conn, version)
             assert policy is not None
+            gate_strength: str | None = strength
+            if decision == "accept":
+                gate_strength, decision, matched_rules, reason = self._admission(
+                    conn, trigger, thread, policy
+                )
             eval_id = repo.create_eval(
                 conn,
                 thread_id=str(thread["id"]),
                 policy_version=int(policy["version"]),
                 decision=decision,
-                strength=strength,
+                strength=gate_strength,
                 reason=reason,
                 matched_rules=matched_rules,
             )
@@ -516,16 +712,17 @@ class SuperagentService:
                 trigger_id=trigger_id,
                 eval_id=eval_id,
                 decision=decision,
-                strength=strength,
+                strength=gate_strength,
                 reason=reason,
             )
             ticket_id: str | None = None
             if decision == "accept":
+                assert gate_strength is not None
                 mandate_id = repo.create_mandate(
                     conn,
                     policy_version=int(policy["version"]),
                     scope={"thread_id": str(thread["id"]), "source_id": str(thread["source_id"])},
-                    strength=strength,
+                    strength=gate_strength,
                     rules=matched_rules or [],
                     sender={"actor": trigger["actor"]},
                 )
@@ -548,7 +745,7 @@ class SuperagentService:
                     ticket_id=ticket_id,
                     thread_id=str(thread["id"]),
                     type="ticket.created",
-                    actor=strength,
+                    actor=gate_strength,
                     payload={
                         "mandate_id": mandate_id,
                         "eval_id": eval_id,
@@ -587,6 +784,18 @@ class SuperagentService:
     def ticket_for_thread(self, thread_id: str) -> dict[str, Any] | None:
         row = repo.get_ticket_for_thread(self.db.conn, thread_id)
         return _row(row) if row is not None else None
+
+    def is_human_initiated(self, executor_thread_id: str) -> bool:
+        """Only an explicit human request may use the reserved extra slot."""
+        conn = self.db.conn
+        assignment = repo.get_assignment_by_executor_thread(conn, executor_thread_id)
+        if assignment is None:
+            return False
+        ticket = repo.get_ticket(conn, str(assignment["ticket_id"]))
+        if ticket is None or not ticket["origin_eval_id"]:
+            return False
+        evaluation = repo.get_eval(conn, str(ticket["origin_eval_id"]))
+        return evaluation is not None and str(evaluation["strength"]) == "explicit"
 
     def assign_ticket(
         self,
@@ -647,13 +856,32 @@ class SuperagentService:
                 title=f"[ticket] {ticket['title']}",
                 goal=goal,
             )
-        except Exception:
+        except Exception as exc:
             with self.db.transaction() as conn:
                 repo.update_assignment(
                     conn,
                     assignment_id,
                     state=AssignmentState.ENDED.value,
                     ended_at=utcnow_iso(),
+                )
+                repo.update_ticket(
+                    conn,
+                    ticket_id,
+                    state=TicketState.OPEN.value,
+                    stage=TicketStage.PERSON_BLOCKED.value,
+                    outcome=None,
+                    ended_at=None,
+                )
+                repo.add_event(
+                    conn,
+                    ticket_id=ticket_id,
+                    thread_id=None,
+                    type="system.problem",
+                    payload={
+                        "assignment_id": assignment_id,
+                        "kind": "launch",
+                        "error": str(exc),
+                    },
                 )
             raise
         with self.db.transaction() as conn:
@@ -715,6 +943,130 @@ class SuperagentService:
             "state": assignment_state,
         }
 
+    def _link_reported_pr(
+        self, conn: Any, ticket_id: str, payload: dict[str, Any] | None
+    ) -> None:
+        pr = (payload or {}).get("pull_request")
+        if not isinstance(pr, dict):
+            return
+        number = pr.get("number")
+        repo_name = str(pr.get("repo") or "")
+        if not repo_name or not isinstance(number, int):
+            return
+        repo.link_pull_request(
+            conn,
+            ticket_id=ticket_id,
+            repo_name=repo_name,
+            number=number,
+            html_url=str(pr.get("url") or pr.get("html_url") or "") or None,
+        )
+
+    def link_pull_request(
+        self,
+        ticket_id: str,
+        *,
+        repo_name: str,
+        number: int,
+        html_url: str | None = None,
+    ) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            if repo.get_ticket(conn, ticket_id) is None:
+                raise NotFoundError(f"ticket not found: {ticket_id}")
+            pr_id = repo.link_pull_request(
+                conn,
+                ticket_id=ticket_id,
+                repo_name=repo_name,
+                number=number,
+                html_url=html_url,
+            )
+            repo.add_event(
+                conn,
+                ticket_id=ticket_id,
+                thread_id=None,
+                type="ticket.pr_linked",
+                payload={
+                    "pull_request_id": pr_id,
+                    "repo": repo_name,
+                    "number": number,
+                },
+            )
+            return _row(repo.get_pull_request(conn, repo_name, number))
+
+    def open_pull_requests(self, repo_name: str) -> list[dict[str, Any]]:
+        rows = repo.list_open_pull_requests(self.db.conn, repo_name)
+        return [_row(row) for row in rows]
+
+    def record_pr_event(
+        self, repo_name: str, number: int, *, action: str, merged: bool = False
+    ) -> dict[str, Any]:
+        """A merged or closed pull request ends its Ticket; ``ready`` alone does not."""
+        with self.db.transaction() as conn:
+            pr = repo.get_pull_request(conn, repo_name, number)
+            if pr is None:
+                return {"ok": True, "ignored": "unknown pull request"}
+            ticket_id = str(pr["ticket_id"])
+            ticket = repo.get_ticket(conn, ticket_id)
+            if ticket is None:
+                return {"ok": True, "ignored": "ticket missing"}
+            if action == "closed" or merged:
+                repo.update_pull_request(
+                    conn,
+                    repo_name,
+                    number,
+                    state="merged" if merged else "closed",
+                    merged=merged,
+                )
+                if ticket["state"] == TicketState.ENDED.value:
+                    return {"ok": True, "ticket_id": ticket_id, "already_ended": True}
+                outcome = "pr_merged" if merged else "pr_closed"
+                repo.update_ticket(
+                    conn,
+                    ticket_id,
+                    state=ticket_transition(TicketState.OPEN, "complete").value,
+                    stage=TicketStage.ENDED.value,
+                    outcome=outcome,
+                    ended_at=utcnow_iso(),
+                )
+                repo.add_event(
+                    conn,
+                    ticket_id=ticket_id,
+                    thread_id=None,
+                    type="ticket.pr_closed",
+                    payload={
+                        "repo": repo_name,
+                        "number": number,
+                        "merged": merged,
+                        "outcome": outcome,
+                    },
+                )
+                return {"ok": True, "ticket_id": ticket_id, "outcome": outcome}
+            if action == "reopened":
+                repo.update_pull_request(
+                    conn, repo_name, number, state="open", merged=False
+                )
+                if ticket["state"] == TicketState.ENDED.value:
+                    repo.update_ticket(
+                        conn,
+                        ticket_id,
+                        state=ticket_transition(TicketState.ENDED, "resume").value,
+                        stage=TicketStage.PERSON_REVIEW.value,
+                        outcome=None,
+                        ended_at=None,
+                    )
+                    repo.add_event(
+                        conn,
+                        ticket_id=ticket_id,
+                        thread_id=None,
+                        type="ticket.pr_reopened",
+                        payload={"repo": repo_name, "number": number},
+                    )
+                    return {
+                        "ok": True,
+                        "ticket_id": ticket_id,
+                        "outcome": "pr_reopened",
+                    }
+            return {"ok": True, "ticket_id": ticket_id, "action": action}
+
     def report(
         self,
         assignment_id: str,
@@ -753,6 +1105,10 @@ class SuperagentService:
                     conn, ticket_id=str(ticket["id"]), question=question
                 )
                 stage = TicketStage.PERSON_ANSWER
+            if report is ReportKind.READY:
+                self._link_reported_pr(conn, str(ticket["id"]), payload)
+                if repo.open_pull_request_for_ticket(conn, str(ticket["id"])) is None:
+                    stage, outcome = TicketStage.ENDED, "completed"
             if ends:
                 repo.update_assignment(
                     conn,
@@ -1089,11 +1445,24 @@ class SuperagentService:
             )
         except GitHubError as exc:
             with self.db.transaction() as conn:
-                repo.create_outbound_message(
+                outbound_id = repo.create_outbound_message(
                     conn,
                     ticket_id=ticket_id,
-                    payload={"body": body, "kind": "router_reply", "error": str(exc)},
-                    status="failed",
+                    payload={
+                        "body": body,
+                        "kind": "router_reply",
+                        "repo": repo_name,
+                        "number": number,
+                        "dry_run": dry_run,
+                        "error": str(exc),
+                    },
+                    status="pending",
+                )
+                repo_router.enqueue_effect(
+                    conn,
+                    kind="outbound",
+                    key=f"outbound:{outbound_id}",
+                    payload={"ticket_id": ticket_id, "outbound_id": outbound_id},
                 )
                 repo.add_event(
                     conn,
@@ -1101,7 +1470,7 @@ class SuperagentService:
                     thread_id=None,
                     type="reply.failed",
                     actor=actor,
-                    payload={"error": str(exc)},
+                    payload={"error": str(exc), "outbound_id": outbound_id},
                 )
             raise
         with self.db.transaction() as conn:
@@ -1127,6 +1496,50 @@ class SuperagentService:
             )
             return _row(repo.get_outbound_message(conn, outbound_id))
 
+    def send_outbound(self, outbound_id: str) -> dict[str, Any]:
+        """Re-send a stored outbound message; the effect queue owns the retry."""
+        with self.db.transaction() as conn:
+            row = repo.get_outbound_message(conn, outbound_id)
+            if row is None:
+                raise NotFoundError(f"outbound message not found: {outbound_id}")
+            payload = _loads(row["payload_json"])
+            ticket_id = str(row["ticket_id"])
+        repo_name = str(payload.get("repo") or "")
+        number = payload.get("number")
+        if not repo_name or not isinstance(number, int):
+            raise ValueError("outbound message has no GitHub repo/number")
+        dry_run = bool(payload.get("dry_run", True))
+        try:
+            result = add_issue_comment(
+                repo=repo_name,
+                issue_number=number,
+                body=str(payload.get("body") or ""),
+                dry_run=dry_run,
+            )
+        except GitHubError as exc:
+            with self.db.transaction() as conn:
+                repo.mark_outbound_message(
+                    conn, outbound_id, status="pending", error=str(exc)
+                )
+            raise
+        with self.db.transaction() as conn:
+            repo.mark_outbound_message(
+                conn, outbound_id, status="dry_run" if dry_run else "sent"
+            )
+            repo.add_event(
+                conn,
+                ticket_id=ticket_id,
+                thread_id=None,
+                type="reply.sent",
+                actor="router",
+                payload={
+                    "outbound_id": outbound_id,
+                    "dry_run": dry_run,
+                    "result": result,
+                },
+            )
+            return _row(repo.get_outbound_message(conn, outbound_id))
+
     def list_outbound(
         self, ticket_id: str | None = None, *, limit: int = 100
     ) -> list[dict[str, Any]]:
@@ -1136,6 +1549,25 @@ class SuperagentService:
                 self.db.conn, ticket_id=ticket_id, limit=limit
             )
         ]
+
+    def attention_metrics(self) -> dict[str, Any]:
+        """How much human attention the system is currently asking for."""
+        conn = self.db.conn
+        open_items = repo.list_all_attentions(conn, status="open")
+        answered = repo.list_all_attentions(conn, status="answered")
+        cancelled = repo.list_all_attentions(conn, status="cancelled")
+        open_by_ticket: dict[str, int] = {}
+        for item in open_items:
+            ticket_id = str(item["ticket_id"])
+            open_by_ticket[ticket_id] = open_by_ticket.get(ticket_id, 0) + 1
+        return {
+            "open": len(open_items),
+            "answered": len(answered),
+            "cancelled": len(cancelled),
+            "total": len(open_items) + len(answered) + len(cancelled),
+            "tickets_waiting": len(open_by_ticket),
+            "open_by_ticket": open_by_ticket,
+        }
 
     def create_attention(self, ticket_id: str, question: str) -> dict[str, Any]:
         with self.db.transaction() as conn:
@@ -1166,7 +1598,9 @@ class SuperagentService:
             attention = repo.get_attention(conn, attention_id)
             if attention is None:
                 raise NotFoundError(f"attention not found: {attention_id}")
-            if not repo.answer_attention(conn, attention_id, answered_by=actor):
+            if not repo.answer_attention(
+                conn, attention_id, answered_by=actor, answer=answer
+            ):
                 raise ConflictError(f"attention already answered: {attention_id}")
             ticket_id = str(attention["ticket_id"])
             ticket = repo.get_ticket(conn, ticket_id)
@@ -1179,13 +1613,34 @@ class SuperagentService:
                     outcome=None,
                     ended_at=None,
                 )
+            input_id = repo_router.create_input(
+                conn,
+                ticket_id=ticket_id,
+                kind="attention_answer",
+                payload={
+                    "attention_id": attention_id,
+                    "question": str(attention["question"]),
+                    "answer": answer,
+                    "actor": actor,
+                },
+            )
+            repo_router.enqueue_effect(
+                conn,
+                kind="delivery",
+                key=f"input:{input_id}",
+                payload={"ticket_id": ticket_id, "input_id": input_id},
+            )
             repo.add_event(
                 conn,
                 ticket_id=ticket_id,
                 thread_id=None,
                 type="attention.answered",
                 actor=actor,
-                payload={"attention_id": attention_id, "answer": answer},
+                payload={
+                    "attention_id": attention_id,
+                    "answer": answer,
+                    "input_id": input_id,
+                },
             )
             return _row(repo.get_attention(conn, attention_id))
 

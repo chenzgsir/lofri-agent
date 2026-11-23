@@ -24,19 +24,13 @@ Lofri 已有的 **Executor 内核**保留，不重写：
 新增 **Superagent 编排层**：
 
 ```text
-Source ──Trigger──> Thread ──Eval──> Ticket + Mandate
-                                      │
-                                      ▼
-                                 Assignment
-                                      │
-                                      ▼
-                         Executor Session (现有 Thread)
-                                      │
-                                      ▼
-                                   Report
-                                      │
-                                      ▼
-                                   Channel
+Source(webhook / poll)
+  → Trigger → SAThread → Candidate
+  → Main Session（长驻 + 历史回放，read/note/reply/route）
+  → Eval gate + RouteDecision → Ticket + Mandate
+  → Effect(launch/delivery/relay) → Assignment → Executor Session（现有 Thread）
+  → Report → Attention / Channel Outbound
+  → PR merged|closed（或无 PR 的 ready）→ Ticket ended
 ```
 
 关键变化：
@@ -44,6 +38,8 @@ Source ──Trigger──> Thread ──Eval──> Ticket + Mandate
 - **Ticket** 才是"授权工作的单位"，不是现有 Thread。
 - 现有 Lofri Thread 降级为 **Executor Session**，一个 Assignment 对应一个 thread。
 - 新增 **Source / Trigger / Eval / Policy / Mandate / Assignment / Subscription / Channel**。
+- Router 层新增 **Candidate / RouteDecision / Effect / Input**；PR 生命周期新增 **PullRequest**。
+- **Main Session 已持久化**（`sa_main_sessions` / `sa_main_messages`），长驻并回放历史，不是一次性调用。
 - UI 从"任务列表"改为 **"需要人的事 + Ticket 历史 + 系统健康"** 的 panel。
 
 ## 2. 领域模型映射
@@ -52,20 +48,26 @@ Source ──Trigger──> Thread ──Eval──> Ticket + Mandate
 
 | DSH 概念 | Lofri 落地 | 说明 |
 | --- | --- | --- |
-| Source | `superagent/sources/` + `sources` 表 | GitHub 先行；Feishu 后置；持有 read position 与 bot identity |
-| Trigger | `triggers` 表 | 不可变事件；按 Source 的外部 id 幂等 |
-| Thread | `sa_threads` + `thread_triggers` | Trigger 的时间序列；不是现有 `threads` |
-| Eval | `evals` + `decisions` | gate（确定性）+ assessment（LLM） |
-| Mandate | `mandates` | Policy 版本、scope、strength、规则、sender |
-| **Ticket** | `tickets` | 授权工作单位；open → ended；可被人工消息 resume |
-| Assignment | `assignments` | Ticket → Executor Session；pending/running/ended |
-| Executor Session | **现有 `threads`** | 新增 `assignments.executor_thread_id` 关联 |
-| Subscription | `subscriptions` | Ticket ↔ sa_thread；后续消息 fan-out |
-| Channel | `channels` + outbound work | GitHub comment / review reply；Feishu 后置 |
-| Report | `reports` | progress / waiting / ready / blocked / failed / dropped |
-| Attention | `attentions` | 需要人的结构化问题 |
-| Policy | `policies` + `policy_versions` | allowlist、admission、规则、accept mode |
-| Main Session | 新的 orchestrator service/thread | 只路由，不实现技术决策 |
+| Source | `superagent/poller.py` + `sa_sources` 表 | GitHub 先行（webhook + 轮询）；Feishu 后置；持有 read position 与 bot identity |
+| Trigger | `sa_triggers` 表 | 不可变事件；按 Source 的外部 id 幂等 |
+| Thread | `sa_threads` + `sa_thread_triggers` | Trigger 的时间序列；不是现有 `threads` |
+| Candidate | `sa_candidates` | 待路由事件；priority + aging + 过期 |
+| Main Session | `sa_main_sessions` + `sa_main_messages` | 长驻 orchestrator；只 read/note/reply/route，不做技术决策 |
+| RouteDecision | `sa_route_decisions` | Main Session 的路由结论，仍须过 Eval gate |
+| Effect | `sa_effects` | launch / delivery / relay；stored-work-first，退避重试 |
+| Input | `sa_inputs` | 送达 Ticket 的人工消息、policy 变更、Attention 答案 |
+| Eval | `sa_evals` + `sa_decisions` | gate（确定性）+ assessment（LLM） |
+| Mandate | `sa_mandates` | Policy 版本、scope、strength、规则、sender；不可变 |
+| **Ticket** | `sa_tickets` | 授权工作单位；open → ended；可被人工消息 resume |
+| Assignment | `sa_assignments` | Ticket → Executor Session；pending/running/ended |
+| Executor Session | **现有 `threads`** | `sa_assignments.executor_thread_id` 关联 |
+| Subscription | `sa_subscriptions` | Ticket ↔ sa_thread；后续消息 fan-out |
+| PullRequest | `sa_pull_requests` | opened/closed/reopened/merged；决定 Ticket 何时 ended |
+| Channel | `sa_channels` + outbound work | GitHub comment / review reply；默认 dry-run；Feishu 后置 |
+| Report | `sa_reports` | progress / waiting / ready / blocked / failed / dropped |
+| Attention | `sa_attentions` | 需要人的结构化问题；`answer` 持久化并回传 Executor |
+| Policy | `sa_policies` + `sa_source_policies` | allowlist、admission、规则、accept mode |
+| Watchdog | `superagent/watchdog.py` | **只读**巡检；只报告，不执行恢复 |
 
 ### 2.2 与现有 Lofri 模型的关系
 
@@ -93,32 +95,47 @@ Source ──Trigger──> Thread ──Eval──> Ticket + Mandate
 8. Report 只描述 Assignment 状态，Ticket 状态独立。
 9. 所有外部副作用必须有 Channel 记录，且可审计。
 10. 不允许 Story/Concept 膨胀：一个业务需求要么是现有概念的字段，要么是 prompt 文本。
+11. **Router 的 accept 不是授权**：Main Session 决定接单后仍须重算 gate/strength；配置了 LLM 也不能绕过 allowlist。
+12. **`ready` 不结束 Ticket**：只有 PR merged/closed，或该 Ticket 无 PR，才 ended。
+13. **Watchdog 只读**：只报告异常，不执行任何恢复动作；恢复由 recovery pass 负责。
+14. **人类请求专用额外 slot**：只有 origin Eval strength = explicit 的 Ticket 可用，主动工作不得占用。
+15. **stored-work-first**：Effect / Outbound 先落库再执行，退避重试，同 Ticket 保序。
 
 ## 4. 状态机
 
 ### Ticket
 
 ```text
-open ──ready(no PR)──> ended/completed
+open ──ready + 无开放 PR──> ended/completed
+open ──ready + 开放 PR──> person/review（等人合并/关闭，Ticket 不结束）
+open ──PR merged──> ended/pr_merged
+open ──PR closed──> ended/pr_closed
 open ──dropped──> ended/dropped
 open ──stop by person──> ended/stopped
 ended ──human message on subscribed thread + revalidation──> open
+ended ──PR reopened──> open/person/review
 ```
+
+`ready` 只是把活交回给人（DSH 003），**不等于 Ticket 结束**；结束条件是 PR merged/closed，
+或该 Ticket 根本没有 PR。Bot/CI 消息不能 resume ended Ticket。
 
 Ticket stage（用于面板）按 DSH 003：
 
 - `person/delivery` Input 投递失败
-- `person/answer` 有 Attention
-- `person/review` 最新 Report = ready
+- `person/answer` 有未回答的 Attention
+- `person/review` 最新 Report = ready 且 PR 仍开放
 - `person/blocked` / `person/failed`
 - `working/queued` 无 Assignment 或 pending
 - `idle` 最新 Report = waiting，或 Assignment ended
 - `working` 其他
+- `ended` Ticket 已结束
 
 ### Assignment
 
 ```text
 pending ──launch──> running ──report/end──> ended
+pending ──cancel──> ended
+running ──fail──> ended
 pending/running ──retry──> new Assignment
 ```
 
@@ -126,49 +143,121 @@ pending/running ──retry──> new Assignment
 
 `progress | waiting | ready | blocked | failed | dropped`
 
-## 5. 数据模型（最小集）
+`progress` 保持 Assignment running；其余都结束当前 Assignment。
+`blocked` 带 question 时创建 Attention，stage 转 `person/answer`。
 
-迁移 `0004_superagent_core.sql`：
+### Effect / Outbound
 
-- `sources`：kind, name, config_json, read_position, enabled
-- `triggers`：source_id, external_id, kind, actor, payload_json, dedupe_key, created_at
+```text
+pending ──执行成功──> done
+pending ──执行失败──> pending（退避重试：effect 2s→翻倍→60s；channel 5s→300s）
+连续 3 次失败 ──> system.problem（进 Watchdog 报告）
+```
+
+同一 Ticket 的 Effect 按序执行；stored-work-first，崩溃后可重放。
+
+## 5. 数据模型
+
+当前 schema **v10**（`lofri/store/migrations/`）。
+
+`0004_superagent_core.sql`：
+
+- `sa_sources`：kind, name, config_json, read_position, enabled
+- `sa_triggers`：source_id, external_id, kind, actor, payload_json, dedupe_key, created_at
 - `sa_threads`：source_id, external_key, title, state
-- `thread_triggers`：thread_id, trigger_id, position
-- `policies`：version, mode(off/observe/auto), rules_json, admission_json
-- `source_policies`：source_id, version, allowed_json, bot_list_json
-- `evals`：thread_id, policy_version, state, decision, reason, matched_rules_json
-- `decisions`：trigger_id, eval_id, decision, strength, reason
-- `mandates`：policy_version, scope_json, strength, rules_json, sender_json
-- `tickets`：title, state, stage, outcome, mandate_id, source_id, created_at, ended_at
-- `ticket_threads` / `subscriptions`：ticket_id, sa_thread_id
-- `assignments`：ticket_id, executor_thread_id, state, started_at, ended_at
-- `reports`：assignment_id, kind, summary, payload_json
-- `attentions`：ticket_id, question, status, answered_by
-- `channels`：kind, config_json
-- `outbound_messages`：ticket_id, channel, payload, status, attempts
+- `sa_thread_triggers`：thread_id, trigger_id, position
+- `sa_policies`：version, mode(off/observe/auto), rules_json, admission_json
+- `sa_source_policies`：source_id, version, allowed_json, bot_list_json
+- `sa_evals`：thread_id, policy_version, state, decision, reason, matched_rules_json
+- `sa_decisions`：trigger_id, eval_id, decision, strength, reason
+- `sa_mandates`：policy_version, scope_json, strength, rules_json, sender_json
+- `sa_tickets`：title, state, stage, outcome, mandate_id, source_id, origin_eval_id, created_at, ended_at
+- `sa_subscriptions`：ticket_id, sa_thread_id
+- `sa_assignments`：ticket_id, executor_thread_id, state, started_at, ended_at
+- `sa_reports`：assignment_id, kind, summary, payload_json
+- `sa_attentions`：ticket_id, question, status, answered_by
+- `sa_channels`：kind, config_json
+- `sa_outbound_messages`：ticket_id, channel, payload, status, attempts
+- `sa_events`：只追加的领域事件日志
+
+`0005_router_core.sql`（Router / Main Session）：
+
+- `sa_main_sessions`、`sa_main_messages`：长驻 Main Session 与持久化对话
+- `sa_candidates`：待路由事件队列
+- `sa_route_decisions`：路由结论
+- `sa_effects`：launch / delivery / relay 的 stored work（attempts、due_at、state）
+- `sa_inputs`：送达 Ticket 的人工消息 / policy 变更 / Attention 答案
+
+后续增量：
+
+- `0006`：`sa_candidates.priority`（高优先级先路由）
+- `0007` / `0008`：Executor Thread 的 workspace / 依赖环境
+- `0009`：`sa_attentions.answer`（答案持久化，回传 Executor）
+- `0010`：`sa_pull_requests`（repo, number, ticket_id, state, merged, html_url）
 
 所有表只通过 `store/` repository 访问。
 
-## 6. API 草案
+## 6. API（已实现）
+
+Intake：
 
 ```http
+POST /api/v1/webhooks/github                      # Source intake adapter（HMAC 签名）
+POST /api/v1/superagent/sources/{id}/poll         # 手动轮询一个 Source
+GET  /api/v1/superagent/sources
 POST /api/v1/superagent/sources
-POST /api/v1/superagent/sources/{id}/poll
-POST /api/v1/superagent/triggers
-POST /api/v1/superagent/evals
+```
+
+Router / Main Session：
+
+```http
+GET  /api/v1/superagent/router
+POST /api/v1/superagent/router/run                # 跑一轮 Main Session
+POST /api/v1/superagent/router/route              # 对单个 candidate 路由
+GET  /api/v1/superagent/candidates
+POST /api/v1/superagent/candidates
+POST /api/v1/superagent/candidates/{id}/deliver   # 人工投递 follow-up
+GET  /api/v1/superagent/route-decisions
+GET  /api/v1/superagent/stream                    # SSE
+```
+
+Ticket / Execution：
+
+```http
 GET  /api/v1/superagent/tickets
 GET  /api/v1/superagent/tickets/{id}
 POST /api/v1/superagent/tickets/{id}/stop
 POST /api/v1/superagent/tickets/{id}/retry
-POST /api/v1/superagent/tickets/{id}/messages
-POST /api/v1/superagent/tickets/{id}/reports
+POST /api/v1/superagent/assignments/{id}/run
+POST /api/v1/superagent/assignments/{id}/restart
+POST /api/v1/superagent/assignments/{id}/reports
+GET  /api/v1/superagent/attentions
+POST /api/v1/superagent/attentions/{id}/answer
+POST /api/v1/superagent/recover
 ```
+
+Policy / 观测：
+
+```http
+GET  /api/v1/superagent/policy
+PUT  /api/v1/superagent/policy
+GET  /api/v1/superagent/threads
+GET  /api/v1/superagent/threads/{id}
+GET  /api/v1/superagent/evals
+GET  /api/v1/superagent/watchdog                  # 只读巡检报告
+GET  /api/v1/superagent/attention-metrics         # 注意力指标
+POST /api/v1/superagent/passes                    # 手动触发后台 pass
+```
+
+长驻 pass 间隔：effect 1s、Router 5s、recovery 15s、watchdog 60s、source poll 60s
+（仅 `config.poll` 为真的 Source）。
 
 兼容策略：
 
 - 现有 `/api/v1/threads` 保留，作为 Executor Session 调试接口。
 - 新 Panel 只读 Superagent 领域 API。
-- 现有 `/webhooks/github` 改为 **Source 的 intake adapter**，先落 Trigger 再进 Eval。
+- 现有 `/webhooks/github` 是 **Source 的 intake adapter**，先落 Trigger 再进 Candidate/Eval；
+  轮询入口复用同一 `handle_github_event`，gate/dedup/fan-out 行为一致。
 
 ## 7. Panel（UI）信息架构
 
@@ -195,6 +284,26 @@ Tabs：
 - 破坏性操作二次确认。
 
 ## 8. 分阶段实施
+
+当前状态（2026-11-13，schema v10 / 240 tests）：
+
+| 阶段 | 状态 | 说明 |
+| --- | --- | --- |
+| P0 设计对齐 | 完成 | 本文档 + ADR |
+| P1 领域核心 | 完成 | 状态机 / 事件 / 审计 / 故障注入测试 |
+| P2 GitHub Source | 完成 | webhook + 轮询双入口，共用同一 intake |
+| P3 Eval/Policy | 完成 | gate + assessment、off/observe/auto、Mandate revalidation |
+| P4 Execution 深度 | 完成 | retry/recovery、slot、Report、Attention、steer |
+| P5 Panel | 完成 | Overview/Source/Trigger/Eval/Execution/Router/Settings |
+| P6 后置 | 部分 | 注意力指标已做；Feishu / 多 Executor 调度 / 自动合并未做 |
+
+评估后补齐的对齐缺口（P0–P4 修订）：
+
+1. Router accept 路径必须重算 gate/strength，配置了 LLM 也不能绕过 allowlist。
+2. 订阅 fan-out：后续人工消息作为 Input 真正送达 Worker；Attention 答案回传 Executor。
+3. Effect/Outbound stored-work-first + 退避重试 + 同 Ticket 顺序；Eval 超时→unavailable；candidate 过期。
+4. PR 生命周期决定 Ticket 结束（`ready` 不结束）；只读 Watchdog；Source 轮询 + read_position。
+5. Main Session 长驻 + 历史回放（条数与字符预算）；人类请求专用额外 slot；注意力指标。
 
 ### P0（本次）设计对齐
 
@@ -280,11 +389,12 @@ Tabs：
 
 ## 11. 下一步
 
-P1 的第一刀：
+P1–P5 已落地，验收方式见 `docs/superagent-acceptance.md`。剩余工作按优先级：
 
-1. 新增 `0004_superagent_core.sql`
-2. 新增 `lofri/superagent/` 包（domain + repositories + services）
-3. 先写状态机测试（Ticket/Assignment/Report）
-4. 再接一个手工 Trigger → Ticket → 现有 Thread 的最小 happy path
+1. **CI check 状态建模**：PR 的 checks 失败应转 `person/blocked`，目前只看 merged/closed。
+2. **Feishu Source / Channel**：复用同一 intake + Effect 管线，不新增领域概念。
+3. **多 Executor 并发调度**：当前是 project 级 slot + 人类专用额外 slot；跨 project 调度未做。
+4. **自动合并策略**：需要显式 Policy 授权，默认仍由人合并。
+5. **成本 / 评测指标**：注意力指标已有，token 成本与路由质量评测未做。
 
-完成 P1 后再评估是否进入 GitHub Source。
+新增领域概念前先回到 §3 不变量与 §10 决策点；不允许 Story/Concept 膨胀。

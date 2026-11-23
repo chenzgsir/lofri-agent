@@ -182,16 +182,18 @@ def router(db: Database, service: ThreadService) -> RouterEngine:
 
 
 def _candidate(
-    router: RouterEngine, service: ThreadService, tmp_path: Path
+    router: RouterEngine, service: ThreadService, tmp_path: Path, index: int = 1
 ) -> str:
     service.ensure_project("demo", tmp_path / "workspace")
-    source_id = router.service.create_source("github", "main/repo")
+    source_id = router.service.ensure_source("github", "main/repo")
     policy = router.service.create_policy("observe", [])
     router.service.set_source_policy(source_id, policy, allowed=["alice"])
-    thread_id = router.service.create_thread(source_id, "main/repo#1", "Main session")
+    thread_id = router.service.create_thread(
+        source_id, f"main/repo#{index}", "Main session"
+    )
     trigger_id = router.service.ingest_trigger(
         thread_id,
-        external_id="main-1",
+        external_id=f"main-{index}",
         kind="issues",
         actor="alice",
         payload={"title": "Implement this", "body": "Please implement it"},
@@ -276,3 +278,86 @@ def test_main_session_falls_back_without_llm(
     results = session.run_once()
     assert results and results[0]["kind"] == "accept"
     assert router.list_candidates()[0]["state"] == "decided"
+
+
+class _RecordingRouterLLM:
+    name = "fake"
+    model = "fake"
+
+    def __init__(self) -> None:
+        self.seen: list[list[dict]] = []
+
+    def chat(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
+        del tools
+        self.seen.append([dict(item) for item in messages])
+        card = json.loads(messages[-1]["content"])
+        return LLMResponse(
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_route",
+                        "type": "function",
+                        "function": {
+                            "name": "route",
+                            "arguments": json.dumps(
+                                {
+                                    "decisions": [
+                                        {
+                                            "candidate_id": card["candidate"]["id"],
+                                            "kind": "accept",
+                                            "reason": "explicit request",
+                                        }
+                                    ]
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+        )
+
+
+def test_main_session_replays_history_across_candidates(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    first = _candidate(router, service, tmp_path, index=1)
+    llm = _RecordingRouterLLM()
+    session = MainSession(router.db, router, llm=llm)
+    session.run_once()
+    _candidate(router, service, tmp_path, index=2)
+    session.run_once()
+
+    assert len(llm.seen) == 2
+    replayed = llm.seen[1]
+    assert replayed[0]["role"] == "system"
+    assert replayed[-1]["role"] == "user"
+    assert any(first in str(item.get("content")) for item in replayed[1:-1])
+    assert all(item["role"] != "tool" for item in replayed)
+
+
+def test_main_session_trims_history_to_char_budget(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    _candidate(router, service, tmp_path, index=1)
+    llm = _RecordingRouterLLM()
+    session = MainSession(router.db, router, llm=llm, history_char_budget=1)
+    session.run_once()
+    _candidate(router, service, tmp_path, index=2)
+    session.run_once()
+    assert len(llm.seen[1]) == 2
+
+
+def test_candidate_card_carries_recent_decisions(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    _candidate(router, service, tmp_path, index=1)
+    llm = _RecordingRouterLLM()
+    session = MainSession(router.db, router, llm=llm)
+    session.run_once()
+    _candidate(router, service, tmp_path, index=2)
+    session.run_once()
+    card = json.loads(llm.seen[1][-1]["content"])
+    assert card["recent_decisions"]
+    assert card["recent_decisions"][0]["kind"] == "accept"

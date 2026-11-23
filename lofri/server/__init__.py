@@ -1,5 +1,5 @@
-"""Local web server package."""
+"""Local web server package.
 
-from lofri.server.app import create_app
-
-__all__ = ["create_app"]
+Import ``lofri.server.app`` directly: re-exporting it here would make every
+``lofri.server.*`` submodule pull in FastAPI and the scheduler that depends on it.
+"""

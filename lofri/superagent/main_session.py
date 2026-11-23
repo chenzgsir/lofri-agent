@@ -125,10 +125,45 @@ class MainSession:
         router: RouterEngine,
         *,
         llm: LLMClient | None = None,
+        history_limit: int = 40,
+        history_char_budget: int = 12000,
     ) -> None:
         self.db = db
         self.router = router
         self.llm = llm
+        self.history_limit = history_limit
+        self.history_char_budget = history_char_budget
+
+    def _history(self, session_id: str) -> list[dict[str, Any]]:
+        """Replay persisted turns under a context budget.
+
+        Tool rows are not replayed: a tool message is only valid next to the
+        assistant tool_calls that produced it, and those ids are not persisted.
+        Their outcome reaches the model through ``recent_decisions`` instead.
+        """
+        replay: list[dict[str, Any]] = []
+        for row in repo.list_main_messages(self.db.conn, session_id, limit=200):
+            role = str(row["role"])
+            if role not in {"user", "assistant"}:
+                continue
+            content = str(row["content"] or "")
+            if not content:
+                payload = json.loads(row["payload_json"] or "{}")
+                calls = payload.get("tool_calls") or []
+                if not calls:
+                    continue
+                content = json.dumps(calls, ensure_ascii=False, default=str)
+            replay.append({"role": role, "content": content[:2000]})
+        replay = replay[-self.history_limit :]
+        kept: list[dict[str, Any]] = []
+        total = 0
+        for index, message in enumerate(reversed(replay)):
+            total += len(message["content"])
+            if index > 0 and total > self.history_char_budget:
+                break
+            kept.append(message)
+        kept.reverse()
+        return kept
 
     def run_once(self, *, max_candidates: int = 10) -> list[dict[str, Any]]:
         candidates = self.router.list_candidates(state="queued", limit=max_candidates)
@@ -172,6 +207,7 @@ class MainSession:
                 "text": card["text"],
                 "thread": card["thread"],
                 "existing_tickets": self.router.service.list_tickets(limit=20),
+                "recent_decisions": self.router.list_route_decisions(limit=10),
             },
             ensure_ascii=False,
             default=str,
@@ -185,7 +221,7 @@ class MainSession:
         )
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": ROUTER_SYSTEM},
-            {"role": "user", "content": card_text},
+            *self._history(str(session["id"])),
         ]
         for _ in range(4):
             try:

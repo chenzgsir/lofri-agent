@@ -745,16 +745,22 @@ def execute_tool(
         timeout_s = max(1, min(int(args.get("timeout_s", 60) or 60), 300))
         sandbox = _sandbox_for(service, thread_id)
         env = _env_vars(service, thread_id)
-        return _decorate(
-            sandbox.run(
-                command,
-                cwd=workspace,
-                timeout_s=timeout_s,
-                allow_network=False,
-                env=env,
-            ),
-            sandbox,
+        # A provisioned venv is a host filesystem object: a Linux container cannot
+        # execute it, and injecting its Windows PATH breaks every command lookup.
+        container = sandbox.name == "docker"
+        result = sandbox.run(
+            command,
+            cwd=workspace,
+            timeout_s=timeout_s,
+            allow_network=False,
+            env=None if container else env,
         )
+        if container and env:
+            result["env_warning"] = (
+                "project env is not applied inside the docker sandbox; bake the "
+                "dependencies into the image (lofri project set <name> --image ...)"
+            )
+        return _decorate(result, sandbox)
 
     if name == "git":
         action = str(args.get("action", "status"))

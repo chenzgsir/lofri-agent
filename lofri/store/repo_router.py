@@ -197,6 +197,35 @@ def mark_candidate_expired(
     )
 
 
+def requeue_candidate(
+    conn: sqlite3.Connection,
+    candidate_id: str,
+    *,
+    basis: dict[str, Any],
+    now: str | None = None,
+) -> bool:
+    """Return a delivered candidate to the queue after a failed Eval."""
+    cursor = conn.execute(
+        "UPDATE sa_candidates SET state = 'queued', delivered_at = NULL,"
+        " deadline = NULL, basis_json = ? WHERE id = ? AND state <> 'decided'",
+        (_json(basis), candidate_id),
+    )
+    return cursor.rowcount == 1
+
+
+def expire_candidates(conn: sqlite3.Connection, *, now: str) -> list[str]:
+    rows = list(
+        conn.execute(
+            "SELECT id FROM sa_candidates WHERE state = 'delivered'"
+            " AND deadline IS NOT NULL AND deadline < ?",
+            (now,),
+        ).fetchall()
+    )
+    for row in rows:
+        mark_candidate_expired(conn, str(row["id"]), now=now)
+    return [str(row["id"]) for row in rows]
+
+
 def create_route_decision(
     conn: sqlite3.Connection,
     *,
@@ -288,11 +317,46 @@ def mark_effect(
     state: str,
     error: str | None = None,
     now: str | None = None,
+    due_at: str | None = None,
 ) -> None:
     conn.execute(
         "UPDATE sa_effects SET state = ?, attempts = attempts + 1, last_error = ?,"
         " due_at = ? WHERE id = ?",
-        (state, error, now or utcnow_iso(), effect_id),
+        (state, error, due_at or now or utcnow_iso(), effect_id),
+    )
+
+
+def defer_effect(
+    conn: sqlite3.Connection, effect_id: str, *, due_at: str
+) -> None:
+    """Postpone an effect without consuming a retry attempt."""
+    conn.execute(
+        "UPDATE sa_effects SET due_at = ? WHERE id = ?", (due_at, effect_id)
+    )
+
+
+def list_effects(
+    conn: sqlite3.Connection,
+    *,
+    state: str | None = None,
+    kind: str | None = None,
+    limit: int = 200,
+) -> list[sqlite3.Row]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if state is not None:
+        clauses.append("state = ?")
+        params.append(state)
+    if kind is not None:
+        clauses.append("kind = ?")
+        params.append(kind)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(limit)
+    return list(
+        conn.execute(
+            f"SELECT * FROM sa_effects{where} ORDER BY created_at DESC LIMIT ?",
+            tuple(params),
+        ).fetchall()
     )
 
 

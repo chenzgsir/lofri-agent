@@ -29,6 +29,8 @@ class ModelSpec:
     tools: bool = True
     vision: bool = False
     note: str = ""
+    input_usd_per_mtok: float | None = None
+    output_usd_per_mtok: float | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,8 @@ def _m(
     tools: bool = True,
     vision: bool = False,
     note: str = "",
+    in_usd: float | None = None,
+    out_usd: float | None = None,
 ) -> ModelSpec:
     return ModelSpec(
         id=model_id,
@@ -64,6 +68,8 @@ def _m(
         tools=tools,
         vision=vision,
         note=note,
+        input_usd_per_mtok=in_usd,
+        output_usd_per_mtok=out_usd,
     )
 
 
@@ -431,6 +437,76 @@ def clear_preference(home: Path) -> None:
     path = preference_path(home)
     if path.exists():
         path.unlink()
+
+
+def pricing_path(home: Path) -> Path:
+    return home / "pricing.json"
+
+
+def load_pricing(home: Path) -> dict[str, dict[str, float]]:
+    """User-supplied prices keyed by model id: ``{"<model>": {"input": x, "output": y}}``.
+
+    Gateway/alias model ids are not in any vendor list, so the operator owns the
+    numbers rather than the registry guessing them.
+    """
+    path = pricing_path(home)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    prices: dict[str, dict[str, float]] = {}
+    for model, entry in data.items():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            prices[str(model)] = {
+                "input": float(entry["input"]),
+                "output": float(entry["output"]),
+            }
+        except (KeyError, TypeError, ValueError):
+            continue
+    return prices
+
+
+def save_price(
+    home: Path, model: str, *, input_usd_per_mtok: float, output_usd_per_mtok: float
+) -> Path:
+    home.mkdir(parents=True, exist_ok=True)
+    prices = load_pricing(home)
+    prices[model] = {"input": input_usd_per_mtok, "output": output_usd_per_mtok}
+    path = pricing_path(home)
+    path.write_text(json.dumps(prices, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def model_price(model: str, home: Path) -> tuple[float, float] | None:
+    """USD per 1M tokens as ``(input, output)``, or None when unpriced."""
+    override = load_pricing(home).get(model)
+    if override is not None:
+        return override["input"], override["output"]
+    for provider in PROVIDERS.values():
+        for spec in provider.models:
+            if (
+                spec.id == model
+                and spec.input_usd_per_mtok is not None
+                and spec.output_usd_per_mtok is not None
+            ):
+                return spec.input_usd_per_mtok, spec.output_usd_per_mtok
+    return None
+
+
+def usage_usd(
+    model: str, home: Path, *, prompt_tokens: int, completion_tokens: int
+) -> float | None:
+    """Cost of one call, or None when the model has no known price."""
+    price = model_price(model, home)
+    if price is None:
+        return None
+    return (prompt_tokens * price[0] + completion_tokens * price[1]) / 1_000_000
 
 
 def _first_env(names: tuple[str, ...]) -> str | None:

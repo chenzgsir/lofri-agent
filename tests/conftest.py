@@ -34,5 +34,5 @@ def db(settings: Settings) -> Iterator[Database]:
 
 
 @pytest.fixture()
-def service(db: Database) -> ThreadService:
-    return ThreadService(db)
+def service(db: Database, settings: Settings) -> ThreadService:
+    return ThreadService(db, home=settings.home)

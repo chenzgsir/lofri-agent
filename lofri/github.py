@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -126,11 +128,125 @@ def _post(url: str, payload: dict[str, Any], token: str, timeout_s: float) -> di
         raise GitHubError(f"GitHub API {exc.code}: {detail}") from exc
     except OSError as exc:
         raise GitHubError(f"GitHub API request failed: {exc}") from exc
+    except http.client.HTTPException as exc:
+        # A truncated body raises IncompleteRead, which is not an OSError. Left
+        # uncaught it escapes the poller's GitHubError handler and aborts the
+        # whole pass instead of retrying from the same cursor.
+        raise GitHubError(f"GitHub API request failed: {exc}") from exc
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
         parsed = {"raw": raw}
     return parsed if isinstance(parsed, dict) else {"raw": raw}
+
+
+def _get_json(url: str, token: str | None, timeout_s: float) -> Any:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "lofri",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, method="GET", headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:1000]
+        raise GitHubError(f"GitHub API {exc.code}: {detail}") from exc
+    except OSError as exc:
+        raise GitHubError(f"GitHub API request failed: {exc}") from exc
+    except http.client.HTTPException as exc:
+        # A truncated body raises IncompleteRead, which is not an OSError. Left
+        # uncaught it escapes the poller's GitHubError handler and aborts the
+        # whole pass instead of retrying from the same cursor.
+        raise GitHubError(f"GitHub API request failed: {exc}") from exc
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise GitHubError("GitHub API returned invalid JSON") from exc
+
+
+def _get(url: str, token: str | None, timeout_s: float) -> list[dict[str, Any]]:
+    parsed = _get_json(url, token, timeout_s)
+    if not isinstance(parsed, list):
+        raise GitHubError("GitHub API returned a non-list payload")
+    return [item for item in parsed if isinstance(item, dict)]
+
+
+def _api_base(api_base: str | None) -> str:
+    return (api_base or os.environ.get("GITHUB_API_BASE", DEFAULT_API_BASE)).rstrip("/")
+
+
+def _since_query(since: str | None, limit: int) -> str:
+    query = f"sort=updated&direction=asc&per_page={max(1, min(100, limit))}"
+    if since:
+        query += f"&since={urllib.parse.quote(since, safe='')}"
+    return query
+
+
+def list_issues(
+    *,
+    repo: str,
+    state: str = "open",
+    since: str | None = None,
+    token: str | None = None,
+    api_base: str | None = None,
+    timeout_s: float = 30.0,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Read Issues updated since a cursor; pull requests are filtered out."""
+    if "/" not in repo:
+        raise GitHubError("repo must be owner/name")
+    url = (
+        f"{_api_base(api_base)}/repos/{repo}/issues"
+        f"?state={state}&{_since_query(since, limit)}"
+    )
+    items = _get(url, token or github_token(), timeout_s)
+    return [item for item in items if "pull_request" not in item]
+
+
+def list_issue_comments(
+    *,
+    repo: str,
+    issue_number: int,
+    since: str | None = None,
+    token: str | None = None,
+    api_base: str | None = None,
+    timeout_s: float = 30.0,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Read Issue/PR comments updated since a cursor."""
+    if "/" not in repo or issue_number <= 0:
+        raise GitHubError("repo and a positive issue_number are required")
+    url = (
+        f"{_api_base(api_base)}/repos/{repo}/issues/{issue_number}/comments"
+        f"?{_since_query(since, limit)}"
+    )
+    return _get(url, token or github_token(), timeout_s)
+
+
+def get_pull_request(
+    *,
+    repo: str,
+    number: int,
+    token: str | None = None,
+    api_base: str | None = None,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    """Read one PR's live state. The list endpoint has no ``since`` filter, so a
+    per-PR read is what makes polling exact instead of window-dependent."""
+    if "/" not in repo or number <= 0:
+        raise GitHubError("repo and a positive number are required")
+    parsed = _get_json(
+        f"{_api_base(api_base)}/repos/{repo}/pulls/{number}",
+        token or github_token(),
+        timeout_s,
+    )
+    if not isinstance(parsed, dict):
+        raise GitHubError("GitHub API returned a non-object pull request")
+    return parsed
 
 
 def add_issue_comment(

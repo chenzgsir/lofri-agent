@@ -90,7 +90,7 @@ class RunRequest(BaseModel):
     provider: str | None = None
     model: str | None = None
     mode: str = Field(default="agent", pattern="^(agent|fake)$")
-    max_steps: int = Field(default=24, ge=1, le=64)
+    max_steps: int | None = Field(default=None, ge=1, le=64)
     crash_after: int | None = None
 
 

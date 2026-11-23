@@ -18,6 +18,7 @@ from typing import Any
 
 from lofri.errors import ConflictError, NotFoundError
 from lofri.store import repo_router as repo
+from lofri.store import repo_superagent as sa_repo
 from lofri.store.db import Database
 from lofri.superagent.service import SuperagentService
 from lofri.timeutil import utcnow_iso
@@ -183,6 +184,10 @@ class RouterEngine:
                     reason=reason or "router accept",
                 )
                 ticket_id = decision.get("ticket_id")
+                if decision.get("decision") != "accept" or not ticket_id:
+                    kind = "ignore"
+                    reason = str(decision.get("reason") or "not admitted")
+                    ticket_id = None
             elif kind == "ignore":
                 self.service.evaluate(
                     trigger_id,
@@ -196,7 +201,7 @@ class RouterEngine:
                 ticket = self.service.get_ticket(ticket_id)
                 if ticket["state"] == "ended":
                     self.service.resume_ticket(ticket_id, actor="router")
-                repo.create_input(
+                input_id = repo.create_input(
                     conn,
                     ticket_id=ticket_id,
                     trigger_id=trigger_id,
@@ -205,8 +210,12 @@ class RouterEngine:
                 repo.enqueue_effect(
                     conn,
                     kind="delivery",
-                    key=f"trigger:{trigger_id}",
-                    payload={"ticket_id": ticket_id, "trigger_id": trigger_id},
+                    key=f"input:{input_id}",
+                    payload={
+                        "ticket_id": ticket_id,
+                        "trigger_id": trigger_id,
+                        "input_id": input_id,
+                    },
                 )
                 ticket_id = ticket["id"]
             else:  # stop
@@ -277,7 +286,13 @@ class RouterEngine:
                     candidate_id,
                     deadline=_deadline(),
                 )
-        evaluation = self.service.evaluate_with_policy(trigger_id)
+        try:
+            evaluation = self.service.evaluate_with_policy(trigger_id)
+        except Exception as exc:
+            unavailable = self._eval_failure(candidate_id, trigger_id, exc)
+            if unavailable is not None:
+                return unavailable
+            raise
         ticket_id = evaluation.get("ticket_id")
         kind = "accept" if evaluation["decision"] == "accept" and ticket_id else "ignore"
         with self.db.transaction() as conn:
@@ -329,6 +344,77 @@ class RouterEngine:
                 "reason": str(evaluation.get("reason") or ""),
                 "eval": evaluation,
             }
+
+    def _eval_failure(
+        self, candidate_id: str, trigger_id: str, exc: Exception
+    ) -> dict[str, Any] | None:
+        """Requeue a failed Eval twice, then record it as unavailable.
+
+        Returning None means the caller must re-raise so the durable effect queue
+        retries with backoff; a result means the candidate is finally decided.
+        """
+        with self.db.transaction() as conn:
+            candidate = repo.get_candidate(conn, candidate_id)
+            if candidate is None or candidate["state"] == "decided":
+                return None
+            basis = _loads(candidate["basis_json"])
+            requeues = int(basis.get("eval_requeues") or 0)
+            if requeues < 2:
+                basis["eval_requeues"] = requeues + 1
+                basis["last_eval_error"] = str(exc)
+                repo.requeue_candidate(conn, candidate_id, basis=basis)
+                return None
+            policy = sa_repo.latest_policy(conn)
+            version = (
+                int(policy["version"])
+                if policy is not None
+                else sa_repo.create_policy(conn, mode="observe", rules=[])
+            )
+            eval_id = sa_repo.create_eval(
+                conn,
+                thread_id=str(candidate["thread_id"]),
+                policy_version=version,
+                state="unavailable",
+                reason=f"eval unavailable: {exc}",
+            )
+            repo.mark_candidate_decided(conn, candidate_id)
+            decision_id = repo.create_route_decision(
+                conn,
+                candidate_id=candidate_id,
+                trigger_id=trigger_id,
+                kind="ignore",
+                ticket_id=None,
+                reason="eval unavailable",
+            )
+            repo.append_main_message(
+                conn,
+                session_id=str(candidate["session_id"]),
+                role="system",
+                content="Eval unavailable",
+                payload={
+                    "kind": "route_decision",
+                    "candidate_id": candidate_id,
+                    "route_decision_id": decision_id,
+                    "route_kind": "ignore",
+                    "eval_id": eval_id,
+                    "reason": "eval unavailable",
+                },
+            )
+            return {
+                "candidate_id": candidate_id,
+                "route_decision_id": decision_id,
+                "kind": "ignore",
+                "ticket_id": None,
+                "reason": "eval unavailable",
+                "eval_id": eval_id,
+                "unavailable": True,
+            }
+
+    def expire_candidates(self, *, now: str | None = None) -> list[str]:
+        """Expire delivered candidates whose decision deadline has passed."""
+        stamp = now or utcnow_iso()
+        with self.db.transaction() as conn:
+            return repo.expire_candidates(conn, now=stamp)
 
     def route_batch(self, decisions: list[dict[str, Any]]) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
@@ -394,10 +480,30 @@ class RouterEngine:
                 kind=kind,
                 payload=payload,
             )
+            repo.enqueue_effect(
+                conn,
+                kind="delivery",
+                key=f"input:{input_id}",
+                payload={
+                    "ticket_id": ticket_id,
+                    "trigger_id": trigger_id or "",
+                    "input_id": input_id,
+                },
+            )
             return _row(repo.get_input(conn, input_id))
 
     def list_inputs(self, ticket_id: str) -> list[dict[str, Any]]:
         return [_row(row) for row in repo.list_inputs(self.db.conn, ticket_id)]
+
+    def list_effects(
+        self, *, state: str | None = None, kind: str | None = None, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        return [
+            _row(row)
+            for row in repo.list_effects(
+                self.db.conn, state=state, kind=kind, limit=limit
+            )
+        ]
 
 
 def _candidate_by_trigger(conn: Any, trigger_id: str) -> Any:

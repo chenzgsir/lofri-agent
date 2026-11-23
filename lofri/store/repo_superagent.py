@@ -478,6 +478,17 @@ def has_subscription(conn: sqlite3.Connection, ticket_id: str, thread_id: str) -
     return row is not None
 
 
+def list_subscriptions_by_thread(
+    conn: sqlite3.Connection, thread_id: str
+) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM sa_subscriptions WHERE thread_id = ? ORDER BY created_at",
+            (thread_id,),
+        ).fetchall()
+    )
+
+
 def create_assignment(
     conn: sqlite3.Connection,
     *,
@@ -666,12 +677,13 @@ def answer_attention(
     attention_id: str,
     *,
     answered_by: str,
+    answer: str = "",
     now: str | None = None,
 ) -> bool:
     cursor = conn.execute(
-        "UPDATE sa_attentions SET status = 'answered', answered_at = ?, answered_by = ?"
-        " WHERE id = ? AND status = 'open'",
-        (now or utcnow_iso(), answered_by, attention_id),
+        "UPDATE sa_attentions SET status = 'answered', answered_at = ?, answered_by = ?,"
+        " answer = ? WHERE id = ? AND status = 'open'",
+        (now or utcnow_iso(), answered_by, answer, attention_id),
     )
     return cursor.rowcount == 1
 
@@ -710,6 +722,31 @@ def get_outbound_message(
     ).fetchone()
 
 
+def mark_outbound_message(
+    conn: sqlite3.Connection,
+    message_id: str,
+    *,
+    status: str,
+    error: str | None = None,
+    now: str | None = None,
+) -> None:
+    stamp = now or utcnow_iso()
+    row = get_outbound_message(conn, message_id)
+    payload = json.loads(row["payload_json"]) if row is not None else {}
+    if error is not None:
+        payload["error"] = error
+    conn.execute(
+        "UPDATE sa_outbound_messages SET status = ?, attempts = attempts + 1,"
+        " payload_json = ?, sent_at = ? WHERE id = ?",
+        (
+            status,
+            json.dumps(payload, ensure_ascii=False),
+            stamp if status in {"sent", "dry_run"} else None,
+            message_id,
+        ),
+    )
+
+
 def list_outbound_messages(
     conn: sqlite3.Connection,
     *,
@@ -730,6 +767,113 @@ def list_outbound_messages(
             (ticket_id, limit),
         ).fetchall()
     )
+
+
+def link_pull_request(
+    conn: sqlite3.Connection,
+    *,
+    ticket_id: str,
+    repo_name: str,
+    number: int,
+    html_url: str | None = None,
+    state: str = "open",
+    merged: bool = False,
+    now: str | None = None,
+) -> str:
+    stamp = now or utcnow_iso()
+    existing = get_pull_request(conn, repo_name, number)
+    if existing is not None:
+        conn.execute(
+            "UPDATE sa_pull_requests SET ticket_id = ?, state = ?, html_url = ?,"
+            " merged = ?, updated_at = ? WHERE id = ?",
+            (
+                ticket_id,
+                state,
+                html_url or existing["html_url"],
+                1 if merged else 0,
+                stamp,
+                str(existing["id"]),
+            ),
+        )
+        return str(existing["id"])
+    pr_id = new_id("pr")
+    conn.execute(
+        "INSERT INTO sa_pull_requests"
+        " (id, ticket_id, repo, number, state, html_url, merged, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            pr_id,
+            ticket_id,
+            repo_name,
+            number,
+            state,
+            html_url,
+            1 if merged else 0,
+            stamp,
+            stamp,
+        ),
+    )
+    return pr_id
+
+
+def get_pull_request(
+    conn: sqlite3.Connection, repo_name: str, number: int
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sa_pull_requests WHERE repo = ? AND number = ?",
+        (repo_name, number),
+    ).fetchone()
+
+
+def open_pull_request_for_ticket(
+    conn: sqlite3.Connection, ticket_id: str
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sa_pull_requests WHERE ticket_id = ? AND state = 'open'"
+        " ORDER BY created_at LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+
+
+def list_pull_requests(
+    conn: sqlite3.Connection, ticket_id: str
+) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM sa_pull_requests WHERE ticket_id = ? ORDER BY created_at",
+            (ticket_id,),
+        ).fetchall()
+    )
+
+
+def list_open_pull_requests(
+    conn: sqlite3.Connection, repo_name: str
+) -> list[sqlite3.Row]:
+    """Only an open PR can still merge or close, so polling skips the rest."""
+    return list(
+        conn.execute(
+            "SELECT * FROM sa_pull_requests WHERE repo = ? AND state = 'open'"
+            " ORDER BY number",
+            (repo_name,),
+        ).fetchall()
+    )
+
+
+def update_pull_request(
+    conn: sqlite3.Connection,
+    repo_name: str,
+    number: int,
+    *,
+    state: str,
+    merged: bool,
+    now: str | None = None,
+) -> bool:
+    cursor = conn.execute(
+        "UPDATE sa_pull_requests SET state = ?, merged = ?, updated_at = ?"
+        " WHERE repo = ? AND number = ?",
+        (state, 1 if merged else 0, now or utcnow_iso(), repo_name, number),
+    )
+    return cursor.rowcount == 1
 
 
 def add_event(

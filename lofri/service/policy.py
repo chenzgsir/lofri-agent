@@ -8,6 +8,7 @@ write operations require approval, destructive commands are denied outright.
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import dataclass
 from typing import Any
 
@@ -86,13 +87,46 @@ def _policy_allowed_commands(policy: dict[str, Any]) -> list[str]:
     return [str(item).strip() for item in raw if str(item).strip()]
 
 
+_SAFE_FILTERS = frozenset(
+    {"tail", "head", "grep", "rg", "wc", "cut", "tr", "nl", "cat"}
+)
+
+
+def _matches_allowed(command: str, allowed: list[str]) -> bool:
+    return any(command == item or command.startswith(item + " ") for item in allowed)
+
+
 def _allowed_command(command: str, policy: dict[str, Any]) -> bool:
-    if any(char in command for char in ";&|><`"):
+    """An allowlisted command stays allowlisted through read-only plumbing.
+
+    Agents naturally write ``cmd 2>&1 | tail -25``. Rejecting every pipe made the
+    project allowlist unusable and forced a human approval on each test run, so a
+    long task could never iterate on its own. Piping into a filter that cannot
+    write files, and merging stderr, add no executable and no write. Chaining,
+    substitution and file redirection still fall back to approval.
+    """
+    allowed = _policy_allowed_commands(policy)
+    if not allowed:
         return False
-    for allowed in _policy_allowed_commands(policy):
-        if command == allowed or command.startswith(allowed + " "):
-            return True
-    return False
+    text = command.replace("2>&1", " ")
+    if any(char in text for char in ";&><`$"):
+        return False
+    try:
+        shlex.split(text, posix=True)
+    except ValueError:
+        # Unbalanced quotes: we cannot know what the shell would really run.
+        return False
+    # Only a standalone, space-delimited '|' is a pipe we can reason about.
+    # '||', '|sh' and a quoted '|' all fall back to approval instead.
+    if "||" in text or re.search(r"(?<!\s)\||\|(?!\s)", text):
+        return False
+    segments = [segment.strip() for segment in text.split("|")]
+    if not _matches_allowed(segments[0], allowed):
+        return False
+    for segment in segments[1:]:
+        if not segment or segment.split()[0].lower() not in _SAFE_FILTERS:
+            return False
+    return True
 
 
 def _deny(reason: str, risk: str) -> ToolDecision:

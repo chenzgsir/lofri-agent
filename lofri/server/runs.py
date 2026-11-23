@@ -10,14 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lofri.config import Settings
-from lofri.errors import CapabilityError, ConflictError, LofriError, NotFoundError
-from lofri.events.models import EventType
+from lofri.errors import ConflictError, LofriError, NotFoundError
 from lofri.llm.client import LLMClient, build_llm
 from lofri.runner.supervisor import WorkerSupervisor
 from lofri.server.schemas import RunRequest
-from lofri.service.capabilities import preflight_task
-from lofri.service.project_env import ensure as ensure_project_env
-from lofri.service.provisioning import provision
+from lofri.service.capabilities import prepare_run
 from lofri.service.thread_service import ThreadService
 from lofri.service.workspace_audit import audit_workspace
 from lofri.timeutil import utcnow_iso
@@ -54,6 +51,7 @@ class RunManager:
         self._lock = threading.Lock()
         self._runs: dict[str, RunRecord] = {}
         self._supervisors: dict[str, WorkerSupervisor] = {}
+        self._threads: dict[str, threading.Thread] = {}
 
     def get(self, thread_id: str) -> RunRecord | None:
         return self._runs.get(thread_id)
@@ -93,65 +91,11 @@ class RunManager:
             thread = self.service.get_thread(thread_id)
         if thread is None:
             raise NotFoundError(f"thread not found after {thread_id}")
-        try:
-            input_value = json.loads(str(thread["input_json"] or "{}"))
-        except (TypeError, ValueError):
-            input_value = {}
-        goal = str(input_value.get("goal") or "") if isinstance(input_value, dict) else ""
-        plan = preflight_task(goal)
-        self.service.append_event(
-            thread_id,
-            EventType.PREFLIGHT,
-            actor="supervisor",
-            payload={"preflight": plan.as_dict()},
-        )
-        if plan.install:
-            policy = self.service.get_project_policy(thread_id)
-            allowed_provisioning = policy.get("allowed_provisioning")
-            if isinstance(allowed_provisioning, list):
-                denied = [
-                    package
-                    for package in plan.required
-                    if package not in allowed_provisioning
-                ]
-                if denied:
-                    raise CapabilityError(
-                        "provisioning blocked by project policy: "
-                        + ", ".join(denied)
-                    )
-            if not self.settings.auto_provision:
-                raise CapabilityError(
-                    f"capability preflight blocked: {plan.reason}; "
-                    f"fallback={plan.fallback or 'none'}"
-                )
-            try:
-                env = ensure_project_env(
-                    str(thread["project_name"]), self.settings.home
-                )
-            except Exception as exc:
-                raise CapabilityError(f"project env failed: {exc}") from exc
-            self.service.set_thread_env(thread_id, str(env.path))
-            install = provision(plan.as_dict(), environment=env)
-            self.service.append_event(
-                thread_id,
-                EventType.PROVISION,
-                actor="supervisor",
-                payload={
-                    "provision": install.as_dict(),
-                    "environment": env.as_dict(),
-                },
-            )
-            if not install.ok:
-                raise CapabilityError(
-                    f"provisioning failed: {install.error}; "
-                    f"fallback={plan.fallback or 'none'}"
-                )
-        if plan.action == "block":
-            raise CapabilityError(
-                f"capability preflight blocked: {plan.reason}; "
-                f"fallback={plan.fallback or 'none'}"
-            )
-        effective_steps = max(request.max_steps, plan.recommended_max_steps)
+        plan = prepare_run(self.service, thread_id, settings=self.settings)
+        # An explicit cap (request or submit-time) is the user's ceiling; the
+        # capability plan only lifts the default.
+        requested_steps = request.max_steps or int(thread["max_steps"])
+        effective_steps = requested_steps or max(24, plan.recommended_max_steps)
         with self._lock:
             existing = self._runs.get(thread_id)
             if existing is not None and existing.state == "running":
@@ -185,6 +129,7 @@ class RunManager:
             daemon=True,
             name=f"lofri-run-{thread_id}",
         )
+        self._threads[thread_id] = thread_obj
         thread_obj.start()
         return record
 
@@ -209,6 +154,14 @@ class RunManager:
                 record.state = "waiting_approval"
             elif status == "SUSPENDED":
                 record.state = "suspended"
+            elif status == "FAILED":
+                record.state = "error"
+                thread = self.service.get_thread(record.thread_id)
+                record.error = (
+                    str(thread["error"] or "worker failed")
+                    if thread is not None
+                    else "worker failed"
+                )
             else:
                 record.state = "completed"
         except LofriError as exc:
@@ -223,6 +176,7 @@ class RunManager:
                 self._supervisors.pop(record.thread_id, None)
             self._audit_workspace(record)
             self._report_superagent(record)
+            self.service.db.close_current()
 
     def _audit_workspace(self, record: RunRecord) -> None:
         """Record changed files against the goal for every Web Thread."""
@@ -280,8 +234,14 @@ class RunManager:
         while time.monotonic() < deadline:
             record = self._runs.get(thread_id)
             if record is not None and record.state != "running":
-                return record
+                break
             time.sleep(0.05)
+        thread = self._threads.get(thread_id)
+        if thread is not None:
+            # The record flips state before the finally block audits the workspace
+            # and drops its connection, so "not running" is not "finished with the
+            # database": a caller that tears down here races the run thread.
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
         return self._runs.get(thread_id)
 
     def resume(self, thread_id: str) -> RunRecord:

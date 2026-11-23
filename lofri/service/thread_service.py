@@ -14,6 +14,7 @@ from lofri.config import Settings
 from lofri.errors import ConflictError, NotFoundError
 from lofri.events.models import Event, EventType
 from lofri.ids import new_id
+from lofri.llm.registry import usage_usd
 from lofri.service.policy import ToolDecision, evaluate
 from lofri.store import (
     repo_approvals,
@@ -33,9 +34,12 @@ from lofri.timeutil import to_iso, utcnow, utcnow_iso
 
 
 class ThreadService:
-    def __init__(self, db: Database, *, max_attempts: int = 3) -> None:
+    def __init__(
+        self, db: Database, *, max_attempts: int = 3, home: Path | None = None
+    ) -> None:
         self.db = db
         self.max_attempts = max_attempts
+        self.home = home
 
     # ---------------------------------------------------------------- projects
     def create_project(self, name: str, workspace_dir: str | Path) -> str:
@@ -67,7 +71,9 @@ class ThreadService:
         goal: str,
         priority: int = 1,
         budget_tokens: int = 200_000,
+        budget_usd: float = 0.0,
         max_wall_seconds: int = 1800,
+        max_steps: int = 0,
         isolate_workspace: bool = False,
     ) -> str:
         project = self.get_project_by_name(project_name)
@@ -87,7 +93,9 @@ class ThreadService:
                 input_json=json.dumps({"goal": goal}, ensure_ascii=False),
                 priority=priority,
                 budget_tokens=budget_tokens,
+                budget_usd=budget_usd,
                 max_wall_seconds=max_wall_seconds,
+                max_steps=max_steps,
                 workspace_dir=workspace_dir,
                 thread_id=thread_id,
             )
@@ -178,6 +186,9 @@ class ThreadService:
         return repo_threads.list_threads(
             self.db.conn, status=status, project_id=project_id, limit=limit
         )
+
+    def list_claimable(self, *, limit: int = 10) -> list[sqlite3.Row]:
+        return repo_threads.list_claimable(self.db.conn, limit=limit)
 
     def last_finished_step(self, thread_id: str) -> int:
         return repo_steps.last_finished_step(self.db.conn, thread_id)
@@ -398,6 +409,22 @@ class ThreadService:
             )
         return target
 
+    def interrupt_steps(
+        self, thread_id: str, *, reason: str, actor: str = "supervisor"
+    ) -> list[int]:
+        """Close in-flight steps when a run ends with no chance of replay."""
+        with self.db.transaction() as conn:
+            interrupted = repo_steps.interrupt_running(conn, thread_id)
+            if interrupted:
+                repo_events.append_event(
+                    conn,
+                    thread_id=thread_id,
+                    type=EventType.STEP_INTERRUPTED,
+                    actor=actor,
+                    payload={"steps": interrupted, "reason": reason},
+                )
+            return interrupted
+
     def fail(self, thread_id: str, error: str, *, actor: str = "worker") -> str:
         target = self.transition(thread_id, "fail", actor=actor, extra={"error": error})
         with self.db.transaction() as conn:
@@ -429,6 +456,131 @@ class ThreadService:
         from lofri.scheduler.recovery import recover
 
         return recover(self.db, force=force, max_attempts=self.max_attempts)
+
+    def update_budget(
+        self,
+        thread_id: str,
+        *,
+        budget_tokens: int | None = None,
+        budget_usd: float | None = None,
+        max_wall_seconds: int | None = None,
+        max_steps: int | None = None,
+        actor: str = "user",
+    ) -> dict[str, Any]:
+        """Raise a thread's caps; the spend already recorded is never reset."""
+        with self.db.transaction() as conn:
+            thread = repo_threads.get_thread(conn, thread_id)
+            if thread is None:
+                raise NotFoundError(f"thread not found: {thread_id}")
+            changed = repo_threads.update_budget(
+                conn,
+                thread_id,
+                budget_tokens=budget_tokens,
+                budget_usd=budget_usd,
+                max_wall_seconds=max_wall_seconds,
+                max_steps=max_steps,
+            )
+            if not changed:
+                raise ConflictError("no budget field to update")
+            updated = repo_threads.get_thread(conn, thread_id)
+            assert updated is not None
+            payload = {
+                "budget_tokens": int(updated["budget_tokens"]),
+                "budget_usd": float(updated["budget_usd"]),
+                "max_wall_seconds": int(updated["max_wall_seconds"]),
+                "max_steps": int(updated["max_steps"]),
+                "used_tokens": int(updated["used_tokens"]),
+                "used_usd": float(updated["used_usd"]),
+            }
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.BUDGET_UPDATED,
+                actor=actor,
+                payload=payload,
+            )
+            return payload
+
+    def resume(
+        self,
+        thread_id: str,
+        *,
+        budget_tokens: int | None = None,
+        budget_usd: float | None = None,
+        max_wall_seconds: int | None = None,
+        max_steps: int | None = None,
+        actor: str = "user",
+    ) -> str:
+        """Requeue a SUSPENDED thread, requiring headroom above what it spent."""
+        if any(
+            value is not None
+            for value in (budget_tokens, budget_usd, max_wall_seconds, max_steps)
+        ):
+            self.update_budget(
+                thread_id,
+                budget_tokens=budget_tokens,
+                budget_usd=budget_usd,
+                max_wall_seconds=max_wall_seconds,
+                max_steps=max_steps,
+                actor=actor,
+            )
+        thread = self.get_thread(thread_id)
+        if thread is None:
+            raise NotFoundError(f"thread not found: {thread_id}")
+        if str(thread["status"]) != "SUSPENDED":
+            raise ConflictError(
+                f"thread {thread_id} is {thread['status']}, expected SUSPENDED"
+            )
+        used_tokens = int(thread["used_tokens"])
+        budget_tokens_now = int(thread["budget_tokens"])
+        if budget_tokens_now > 0:
+            # The brake can stop before the cap when the next call would not fit,
+            # so headroom is measured against that call, not just what was spent.
+            projected = self._projected_next_call(thread_id)
+            if used_tokens + max(projected, 1) > budget_tokens_now:
+                raise ConflictError(
+                    f"token budget still exhausted: used_tokens={used_tokens}"
+                    f" + next call={projected} > budget_tokens={budget_tokens_now};"
+                    " raise --budget-tokens"
+                )
+        used_usd = float(thread["used_usd"])
+        budget_usd_now = float(thread["budget_usd"])
+        if budget_usd_now > 0:
+            projected_usd = self._projected_next_call_usd(thread_id)
+            if used_usd + max(projected_usd, 1e-9) > budget_usd_now:
+                raise ConflictError(
+                    f"cost budget still exhausted: used_usd={used_usd:.4f}"
+                    f" + next call={projected_usd:.4f} > budget_usd={budget_usd_now:.4f};"
+                    " raise --budget-usd"
+                )
+        last_step_no = int(thread["last_step_no"])
+        max_steps_now = int(thread["max_steps"])
+        if max_steps_now > 0 and last_step_no >= max_steps_now:
+            raise ConflictError(
+                f"step budget still exhausted: last_step_no={last_step_no}"
+                f" >= max_steps={max_steps_now}; raise --max-steps"
+            )
+        return self.transition(thread_id, "resume", actor=actor)
+
+    def _projected_next_call(self, thread_id: str) -> int:
+        """What the brake measured for the call it refused; 0 when it never ran."""
+        event = repo_events.latest_event(
+            self.db.conn, thread_id, EventType.BUDGET_EXHAUSTED.value
+        )
+        if event is None:
+            return 0
+        value = event.payload.get("projected_tokens")
+        return int(value) if isinstance(value, int) else 0
+
+    def _projected_next_call_usd(self, thread_id: str) -> float:
+        """What the cost brake measured for the call it refused; 0 when absent."""
+        event = repo_events.latest_event(
+            self.db.conn, thread_id, EventType.BUDGET_EXHAUSTED.value
+        )
+        if event is None:
+            return 0.0
+        value = event.payload.get("projected_usd")
+        return float(value) if isinstance(value, (int, float)) else 0.0
 
     def append_event(
         self,
@@ -875,6 +1027,16 @@ class ThreadService:
             thread = repo_threads.get_thread(conn, thread_id)
             if thread is None:
                 raise NotFoundError(f"thread not found: {thread_id}")
+            usd = (
+                usage_usd(
+                    model,
+                    self.home,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                )
+                if self.home is not None
+                else None
+            )
             repo_usage.record_usage(
                 conn,
                 thread_id=thread_id,
@@ -883,6 +1045,8 @@ class ThreadService:
                 purpose=purpose,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
+                usd=usd or 0.0,
+                estimated=1 if usd is not None else 0,
                 latency_ms=latency_ms,
             )
             repo_events.append_event(
@@ -897,8 +1061,19 @@ class ThreadService:
                     "completion_tokens": completion_tokens,
                     "total_tokens": total_tokens,
                     "latency_ms": latency_ms,
+                    "usd": usd,
                 },
             )
+
+    def usage_summary(self, thread_id: str) -> dict[str, Any]:
+        row = repo_usage.thread_summary(self.db.conn, thread_id)
+        return {
+            "tokens": int(row["tokens"]),
+            "completion_tokens": int(row["completion_tokens"]),
+            "usd": float(row["usd"]),
+            "priced": bool(int(row["priced"])),
+            "calls": int(row["calls"]),
+        }
 
     # ---------------------------------------------------------------- helpers
     def recover_leases(self) -> list[sqlite3.Row]:
@@ -911,4 +1086,4 @@ def service_for(settings: Settings) -> ThreadService:
     settings.ensure_dirs()
     db = Database(settings.db_path)
     apply_migrations(db)
-    return ThreadService(db, max_attempts=settings.max_attempts)
+    return ThreadService(db, max_attempts=settings.max_attempts, home=settings.home)

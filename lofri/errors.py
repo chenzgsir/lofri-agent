@@ -48,7 +48,10 @@ class WorkerError(LofriError):
 
 class WorkerCrashed(WorkerError):
     def __init__(self, exit_code: int, stderr_tail: str = "") -> None:
-        super().__init__(f"worker crashed with exit code {exit_code}")
+        super().__init__(
+            f"worker process died (exit code {exit_code}); the thread stays RUNNING,"
+            " run `lofri recover --force` to requeue it from the last checkpoint"
+        )
         self.exit_code = exit_code
         self.stderr_tail = stderr_tail
 
@@ -69,4 +72,20 @@ class WorkerParked(WorkerError):
     def __init__(self, approval_id: str) -> None:
         super().__init__(f"worker parked for approval {approval_id}")
         self.approval_id = approval_id
+
+
+class WorkerBudgetExceeded(WorkerError):
+    """Token/cost/wall-clock budget reached: suspend for a top-up, never retry."""
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        projected_tokens: int | None = None,
+        projected_usd: float | None = None,
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.projected_tokens = projected_tokens
+        self.projected_usd = projected_usd
 

@@ -5,8 +5,8 @@
 ## 启动
 
 ```powershell
-cd E:\project\SlomwAgent
-$env:LOFRI_HOME='E:\project\SlomwAgent\.ui-home'
+cd <repo>
+$env:LOFRI_HOME='<repo>\.ui-home'
 $env:LOFRI_LLM_PROVIDER='opencode-go'
 $env:LOFRI_LLM_MODEL='deepseek-v4.1-flash'
 $env:GITHUB_WEBHOOK_SECRET='dev-secret'

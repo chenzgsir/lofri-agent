@@ -149,4 +149,9 @@ Lofri 领域层（现有）
 - 出站：`sa_outbound_messages` + `sa_effects`，按 1s 轮询执行；`lark-cli im +messages-send --as bot --chat-id … --idempotency-key lofri-<sha> --format json [--dry-run]`，argv 列表、`shell=False`、最小环境变量。
 - 幂等：同一 `message_id` 重复投递返回 `duplicate:true`，不新建 ticket/outbound；回复按 `dedupe_key` 去重。
 - 审批：飞书内文本「批准/通过」或「拒绝」；破坏性操作需附「确认」，否则回复提示。
+- Web 配置（2026-12-03）：Superagent → 设置 →「飞书渠道」展示 Webhook URL、密钥/Verification Token 是否配置、lark-cli 是否可用；可一键检测 `lark-cli --version`，并创建飞书 Source（chat_id/allowed_chat_ids、执行项目、open_id 白名单、dry-run）。App Secret 仍由 lark-cli 管理，Web 不保存。
+- 扫码绑定（2026-12-03，优先）：`POST /api/v1/superagent/channels/feishu/login/start` 发起 lark-cli 设备授权（`--domain im --scope im:chat:read`），返回授权链接与 PNG 二维码（data URL，服务端临时目录生成）；`POST .../login/poll` 轮询后台任务，授权成功后 `POST .../chats` 列出单聊/群聊（`--types p2p,group`），选择会话后自动带入 Source 表单。设备码只在服务端内存保存，不返回前端；关闭弹窗即停止轮询。
+- App Key 绑定（2026-12-03）：`POST /api/v1/superagent/channels/feishu/bind` 校验 App ID / Secret / profile 名，调用 `lark-cli profile add --app-secret-stdin`，Secret 只经 stdin 传入；返回 profile 名，不落库、不回显。
+- Windows 兼容：lark-cli 的 `.cmd` shim 会经 cmd.exe 重新解析命令行，含 `&` 的授权链接与消息文本会被截断或注入。实现优先解析 shim 背后的原生 `lark-cli.exe`（`LARK_CLI_RUNTIME_EXECUTABLE`、`~/.qoder(-cn)/bin`、插件安装目录），二维码 URL 另以 stdin 传给 `auth qrcode -`。
+- 接口：`GET /api/v1/superagent/channels/feishu`（状态，不返回密钥）；`POST /api/v1/superagent/channels/feishu/test`（lark-cli 探测）；`POST /api/v1/superagent/sources` 增加 feishu 配置校验（至少一个 `oc_` 会话 + project，拒绝 secret 字段）。
 - 验证：独立实例上完成 challenge、错误签名 401、真实事件 → Ticket → dry-run 回复（outbound `status=dry_run`）、重复事件幂等；`lark-cli --dry-run` 实测可用。

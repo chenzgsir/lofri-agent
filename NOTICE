@@ -1,0 +1,7 @@
+Lofri
+Copyright 2026 Lofri contributors
+
+This product includes software developed by third parties.
+Third-party components remain under their respective licenses. See
+pyproject.toml / uv.lock (Python) and web/package.json / web/pnpm-lock.yaml
+(Node.js) for the dependency manifests.

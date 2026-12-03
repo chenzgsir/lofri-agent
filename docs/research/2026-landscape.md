@@ -70,7 +70,7 @@
 
 ## 1.5 参照实现：DeepSeek dsh-superagent-prototype（2026-10 开源）
 
-> 本节依据**本地 clone 逐文件阅读**（`E:\project\Lofri\.ref\dsh-superagent`：README、`docs/000`~`008`、`package.json`、`cordis.patch.yml`、`examples/profile.cordis.patch.yml`、`LICENSE`、`git log`）。仓库：<https://github.com/deepseek-ai/dsh-superagent-prototype>。
+> 本节依据**本地 clone 逐文件阅读**（`.ref/dsh-superagent`：README、`docs/000`~`008`、`package.json`、`cordis.patch.yml`、`examples/profile.cordis.patch.yml`、`LICENSE`、`git log`）。仓库：<https://github.com/deepseek-ai/dsh-superagent-prototype>。
 
 **一句话定位**：把 DeepSeek Harness 团队内部的“**单仓库主动式 coding agent**”整理开源，作为 **DSH（DeepSeek Harness）的 bundle 插件**交付——监听 GitHub（可选飞书），被允许的人 @ 它即可建工单，在独立 Agent Session 与目录中执行、以 PR 回复；Web 面板只显示“需要人处理的事”。README 首段自述：**research prototype for reference only, not an official DeepSeek product**，且“文章里讨论的部分设计是未来方向、原型未实现”。`[已验证]`
 

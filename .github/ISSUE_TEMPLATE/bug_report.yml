@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a reproducible defect in Lofri
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Do **not** include API keys, tokens or private
+        repository contents. Security issues must go through SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Actual behavior, including the exact error message.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Commands, UI actions, task input, and whether a project/sandbox policy was configured.
+      placeholder: |
+        1. uv run lofri web
+        2. Submit ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Python/uv version, Node/pnpm version, Lofri commit, LLM provider/model, sandbox backend and trust level.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Redact keys, tokens and personal paths.
+      render: text

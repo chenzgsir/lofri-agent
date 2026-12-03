@@ -33,7 +33,7 @@
 1. **GitHub 仓库设置**
    - [x] 仓库已转 Public（2026-12-03）；Description 与 Topics 已补，Social preview 未设置。
    - [x] Code security：Secret scanning、Push protection、Dependabot alerts、Private vulnerability reporting 均已开启。
-   - [x] Branch protection（`main`）：已禁止 force push 与分支删除；尚未要求 PR + CI 后才能合并（单人维护阶段）。
+   - [x] Branch protection（`main`）：要求 PR、线性历史与三项 CI 检查（test ubuntu/windows、web）；禁止 force push/分支删除，管理员同样受限；approving review 设为 0，单人可自助合并。
    - [x] Actions 默认 workflow 权限设为 read，`ci.yml` 顶层声明 `permissions: contents: read`。
 2. **历史与凭据复核**
    - [x] 全历史扫描：环境未安装 gitleaks，改用等价正则在 `git log -p --all` 与当前树中扫描 Key/私钥头，未发现命中。

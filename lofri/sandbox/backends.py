@@ -235,7 +235,8 @@ class LocalSandbox(Sandbox):
         stderr = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115
         kwargs: dict[str, Any] = {}
         if os.name == "nt":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            # Windows-only constant; absent from the POSIX typeshed stubs.
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         else:
             kwargs["start_new_session"] = True
         try:

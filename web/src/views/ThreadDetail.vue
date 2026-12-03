@@ -100,6 +100,12 @@ const pendingApprovals = computed(
   () => detail.value?.approvals.filter((item) => item.status === "pending") ?? [],
 );
 
+const TIMELINE_LIMIT = 300;
+const showAllEvents = ref(false);
+const visibleEvents = computed(() =>
+  showAllEvents.value ? events.value : events.value.slice(-TIMELINE_LIMIT),
+);
+
 const stepColumns = [
   { title: "步骤", key: "step_no", width: 70 },
   { title: "尝试", key: "attempt", width: 70 },
@@ -495,10 +501,23 @@ function pretty(value: unknown) {
 
       <div v-if="detail" class="detail-grid">
         <NCard size="small" title="执行时间线">
+          <div class="timeline-head">
+            <span>
+              显示最近 {{ Math.min(events.length, TIMELINE_LIMIT) }} / {{ events.length }} 条事件
+            </span>
+            <NButton
+              v-if="events.length > TIMELINE_LIMIT"
+              size="tiny"
+              quaternary
+              @click="showAllEvents = !showAllEvents"
+            >
+              {{ showAllEvents ? `只看最近 ${TIMELINE_LIMIT} 条` : `显示全部 ${events.length} 条` }}
+            </NButton>
+          </div>
           <div class="timeline-wrap">
             <NTimeline v-if="events.length">
               <NTimelineItem
-                v-for="event in events"
+                v-for="event in visibleEvents"
                 :key="event.seq"
                 :type="timelineType(event.type)"
                 :title="`#${event.seq}  ${event.type}`"

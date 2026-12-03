@@ -127,6 +127,17 @@ def test_semantic_watchdog_session_and_question_api(
     invalid = client.post("/api/v1/superagent/watchdog/ask", json={"question": ""})
     assert invalid.status_code == 422
 
+def test_display_path_hides_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from lofri.server.app import _display_path
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    assert _display_path(home / ".lofri" / "lofri.db") == "~/.lofri/lofri.db"
+    outside = tmp_path / "outside.db"
+    assert _display_path(outside) == str(outside)
+
+
 def test_health_and_static(api: tuple[TestClient, Settings, ThreadService]) -> None:
     client, _settings, _service = api
     health = client.get("/api/v1/health")

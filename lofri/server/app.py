@@ -181,6 +181,15 @@ def _looks_like_question(text: str) -> bool:
     return any(hint in value for hint in _QUESTION_HINTS)
 
 
+def _display_path(path: Path) -> str:
+    """Show a home-relative path so the UI does not expose the local username."""
+    try:
+        relative = path.resolve().relative_to(Path.home().resolve())
+    except ValueError:
+        return str(path)
+    return f"~/{relative.as_posix()}"
+
+
 def _llm_info(settings: Settings) -> LlmInfoOut:
     try:
         resolved = resolve_config(settings, require_key=False)
@@ -341,7 +350,7 @@ def create_app(
         return HealthOut(
             status="ok",
             version=__version__,
-            db=str(resolved_settings.db_path),
+            db=_display_path(resolved_settings.db_path),
             schema_version=current_version(thread_service.db.conn),
             ui_available=(dist / "index.html").exists(),
             llm=_llm_info(resolved_settings),

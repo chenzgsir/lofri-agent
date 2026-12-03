@@ -47,7 +47,7 @@ class EffectRunner:
         router: RouterEngine,
         *,
         launch: Callable[[str], Any] | None = None,
-        deliver: Callable[[str, str], Any] | None = None,
+        deliver: Callable[[str, str], str | None] | None = None,
         can_launch: Callable[[str], bool] | None = None,
         send_outbound: Callable[[str], Any] | None = None,
     ) -> None:
@@ -118,7 +118,11 @@ class EffectRunner:
                     session_id=str(session["id"]),
                     role="system",
                     content=f"Worker report {report_kind}: {summary}",
-                    payload={"kind": "worker_report", **payload},
+                    payload={
+                        **payload,
+                        "kind": "worker_report",
+                        "report_kind": report_kind,
+                    },
                 )
             return False
         if kind == "outbound":
@@ -150,9 +154,20 @@ class EffectRunner:
         # Per-Ticket ordering: an older Input must reach the Executor first.
         if str(undelivered[0]["id"]) != str(match["id"]):
             return True
-        self.deliver(ticket_id, str(match["id"]))
+        resume_thread_id = self.deliver(ticket_id, str(match["id"]))
         with self.db.transaction() as conn:
             repo.mark_input_delivered(conn, str(match["id"]))
+            if resume_thread_id:
+                repo.enqueue_effect(
+                    conn,
+                    kind="launch",
+                    key=f"resume:{match['id']}",
+                    payload={
+                        "ticket_id": ticket_id,
+                        "input_id": str(match["id"]),
+                        "executor_thread_id": resume_thread_id,
+                    },
+                )
         return False
 
     def _send_outbound(self, payload: dict[str, Any]) -> bool:

@@ -2,7 +2,7 @@
 
 **Local-first, durable agent runtime.** 本地优先、可断点续跑、可审计的 Agent 运行时。
 
-> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5 + M7 + M8 + M9（v0.2）+ M9b/M10/M11 基础 + Dogfood PR #2/#3 + Superagent P1–P9（Router/Main Session/Effect/Passes/Relay/Slot/Steer/SSE/Approval/Priority/Aging/Preflight/Provisioning/Office 工具/项目级 env 隔离）**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、PR 预评审、MCP、GitHub Webhook、自检/验收、Issue→PR、黄金任务集、审计/备份、离线安装、Superagent 全链路、**自适应 capability preflight + lock/hash provisioning + 项目 env + 默认 workspace 隔离 + 原生 Office 工具**。验收指南：[docs/superagent-acceptance.md](./docs/superagent-acceptance.md)。产品验证报告：[docs/product-validation.md](./docs/product-validation.md)。
+> 当前状态：**S0 + M1.5 + M2 + M2.5 + M2.6 + M3 + M3.1 + M4 + M5 + M7 + M8 + M9（v0.2）+ M9b/M10/M11 基础 + Dogfood PR #2/#3 + Superagent P1–P9（Router/Main Session/Effect/Passes/Relay/Slot/Steer/SSE/Approval/Priority/Aging/Preflight/Provisioning/Office 工具/项目级 env 隔离）+ 简单模式（自然语言指挥 + 待办 + 富任务卡）**。已可运行：持久执行内核、真实子进程 Worker、多厂商 LLM Agent、审批 Gate、沙箱分层、Web UI、简单/专家双模式、PR 预评审、MCP、GitHub Webhook、自检/验收、Issue→PR、黄金任务集、审计/备份、离线安装、Superagent 全链路、**自适应 capability preflight + lock/hash provisioning + 项目 env + 默认 workspace 隔离 + 原生 Office 工具 + 附件/项目详情/追加迭代/异步工具作业**。验收指南：[docs/superagent-acceptance.md](./docs/superagent-acceptance.md)。产品验证报告：[docs/product-validation.md](./docs/product-validation.md)。简单模式设计：[docs/design/simple-mode-ui.md](./docs/design/simple-mode-ui.md)。
 > 设计文档：[design_proposal.md](./design_proposal.md) ｜ 开发计划：[development_plan.md](./development_plan.md) ｜ 验收：[docs/acceptance.md](./docs/acceptance.md) ｜ Issue→PR：[docs/issue-to-pr.md](./docs/issue-to-pr.md) ｜ 审计：[docs/audit.md](./docs/audit.md) ｜ 离线：[docs/offline.md](./docs/offline.md) ｜ 复用地图：[docs/reuse-map.md](./docs/reuse-map.md) ｜ 沙箱：[docs/sandbox.md](./docs/sandbox.md) ｜ MCP：[docs/mcp.md](./docs/mcp.md) ｜ Webhook：[docs/webhooks.md](./docs/webhooks.md) ｜ 进度：[docs/progress.md](./docs/progress.md)
 
 ## 快速开始
@@ -35,7 +35,25 @@ cd web && pnpm install && pnpm dev   # http://127.0.0.1:5173（代理 /api 到 8
 cd web && pnpm build                 # 构建到 web/dist，后端自动托管
 ```
 
-页面：仪表盘（运行/排队/完成/失败/待审批/Token + 最近任务 + 系统与模型）、任务列表（筛选/新建/运行）、任务详情（实时时间线 SSE、步骤、模型消息、产物下载/预览）、**预评审（PR diff → review.md）**、**审批（高风险工具暂停、批准并继续/拒绝）**、项目（沙箱/信任等级）、模型（厂商/模型选择、连接测试）。
+打开 `http://127.0.0.1:8420/` 默认进入**简单模式**；右上角可随时切到**专家模式**（即完整控制台）。
+
+### 简单模式（默认）
+
+一个输入框 + 任务卡片墙，面向"直接把事交给它"的日常使用：
+
+- **自然语言指挥**：输入需求后自动判断是直接回答（问答）还是创建任务（执行）；也可手动锁定 `自动 / 执行 / 问答`。
+- **可选项目与附件**：指定项目后在该项目工作区执行；支持附带文本、图片与文件夹，随任务一起提交。
+- **富任务卡**：单行横向滚动（支持滚轮横向滚动），展示状态、轮次、token/USD；完成展示结果摘要，失败直接给出错误原因；支持追加要求继续执行。
+- **待办**：右侧集中列出待审批事项，点击滚动定位并高亮对应审批卡；没有待办时给出空状态说明。
+- **项目**：显示项目数量，列表内部滚动；点击可查看目录树、沙箱后端与信任等级等详情。
+- **模型与主题**：顶部可切换厂商/模型（对新任务生效），支持浅色/深色主题。
+
+![简单模式 · 任务卡](docs/screenshots/simple-mode-cards-2026-12-03.png)
+![简单模式 · 待办](docs/screenshots/simple-mode-todo-2026-12-03.png)
+
+### 专家模式
+
+页面：Superagent、仪表盘（运行/排队/完成/失败/待审批/Token + 最近任务 + 系统与模型）、任务列表（筛选/新建/运行）、任务详情（实时时间线 SSE、步骤、模型消息、产物下载/预览/追加迭代）、**预评审（PR diff → review.md）**、**审批（高风险工具暂停、批准并继续/拒绝）**、项目（沙箱/信任等级/目录详情）、模型（厂商/模型选择、连接测试）。
 
 ![仪表盘](docs/screenshots/dashboard.png)
 ![审批](docs/screenshots/approvals.png)
@@ -208,11 +226,14 @@ lofri/
   events/               # 事件模型与类型
   service/              # 状态机、线程服务
   scheduler/            # 租约、恢复
-  runner/               # supervisor（父）+ worker_main（子）+ fake（进程内测试）
+  runner/               # supervisor（父）+ worker_main（子）+ fake（进程内测试）+ async_jobs
   sandbox/              # Sandbox 后端：local / OS(bwrap/Seatbelt) / Docker
-  server/               # FastAPI REST + SSE + 静态 UI 托管
-tests/                  # 单元 + 恢复 + supervisor + LLM + API + CLI 测试
-web/                    # Vue3 + Naive UI 前端（pnpm dev / build）
+  server/               # FastAPI REST + SSE + 静态 UI 托管（含 simple/command、附件、项目详情）
+  superagent/           # 控制面：router/session/passes/steer/planner/watchdog/feishu
+tests/                  # 单元 + 恢复 + supervisor + LLM + API + CLI + 简单模式测试
+web/                    # Vue3 + Naive UI 前端（pnpm dev / build；简单模式 / 专家模式）
+  src/views/SimpleMode.vue   # 默认入口：输入框 + 任务卡 + 待办 + 项目
+  src/components/ModeSwitch.vue
 ```
 
 ## 许可证

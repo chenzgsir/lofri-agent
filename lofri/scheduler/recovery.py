@@ -5,7 +5,15 @@ from __future__ import annotations
 import sqlite3
 
 from lofri.events.models import EventType
-from lofri.store import repo_events, repo_leases, repo_steps, repo_threads, repo_tool_calls
+from lofri.store import (
+    repo_async_jobs,
+    repo_events,
+    repo_leases,
+    repo_messages,
+    repo_steps,
+    repo_threads,
+    repo_tool_calls,
+)
 from lofri.store.db import Database
 from lofri.timeutil import utcnow_iso
 
@@ -66,6 +74,27 @@ def _recover_thread(
 
     interrupted = repo_steps.interrupt_running(conn, thread_id, now)
     unknown_calls = repo_tool_calls.mark_running_unknown(conn, thread_id, now)
+    unknown_jobs = repo_async_jobs.mark_running_unknown(conn, thread_id, now)
+    if unknown_jobs:
+        repo_events.append_event(
+            conn,
+            thread_id=thread_id,
+            type=EventType.TOOL_JOB_UNKNOWN,
+            actor="reconciler",
+            payload={"job_ids": unknown_jobs, "reason": "worker_lost"},
+            now=now,
+        )
+        repo_messages.append_message(
+            conn,
+            thread_id=thread_id,
+            role="system",
+            content=(
+                f"Background tool jobs {', '.join(unknown_jobs)} were interrupted; their "
+                "outcomes are unknown. Inspect current state with read-only tools and obtain "
+                "approval before repeating any side effect."
+            ),
+            now=now,
+        )
 
     if interrupted:
         repo_events.append_event(
@@ -88,13 +117,35 @@ def _recover_thread(
             },
             now=now,
         )
+        for call in repo_tool_calls.list_unknown(conn, thread_id):
+            call_id = call["tool_call_id"]
+            if not call_id or repo_messages.has_tool_result(
+                conn, thread_id, str(call_id)
+            ):
+                continue
+            repo_messages.append_message(
+                conn,
+                thread_id=thread_id,
+                role="tool",
+                content=(
+                    f"Tool call {call_id} ({call['tool_name']}) was interrupted after "
+                    "it started; its side effect is unknown. Do not assume success or "
+                    "repeat it automatically. Inspect current state with read-only "
+                    "tools and obtain approval before any write."
+                ),
+                tool_call_id=str(call_id),
+                now=now,
+            )
 
     if thread["status"] != "RUNNING":
         # Waiting states have no worker by design; recovery is a no-op for them.
         return bool(interrupted or unknown_calls)
 
     attempt = int(thread["attempt"])
-    exhausted = attempt >= max_attempts
+    crash_attempts = max(
+        1, repo_events.count_claims_since_run_restart(conn, thread_id)
+    )
+    exhausted = crash_attempts >= max_attempts
     target = "FAILED" if exhausted else "PENDING"
     ok = repo_threads.update_status_cas(
         conn,
@@ -117,8 +168,10 @@ def _recover_thread(
             "from": "RUNNING",
             "to": target,
             "attempt": attempt,
+            "crash_attempts": crash_attempts,
             "interrupted_steps": interrupted,
             "unknown_tool_calls": unknown_calls,
+            "unknown_async_jobs": unknown_jobs,
         },
         now=now,
     )

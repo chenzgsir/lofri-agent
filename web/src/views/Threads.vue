@@ -2,6 +2,7 @@
 import { h, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import {
+  NAlert,
   NButton,
   NDataTable,
   NForm,
@@ -104,6 +105,11 @@ async function load() {
   }
 }
 
+function goCreateProject() {
+  showCreate.value = false;
+  router.push("/projects");
+}
+
 async function createThread() {
   if (!form.value.project || !form.value.title.trim()) {
     message.warning("请选择项目并填写标题");
@@ -178,6 +184,10 @@ function statusType(status: string) {
     />
 
     <NModal v-model:show="showCreate" preset="card" title="新建任务" style="width: 560px">
+      <NAlert v-if="!projects.length" type="info" :bordered="false" style="margin-bottom: 12px">
+        还没有项目：Agent 需要一个工作目录才能干活。
+        <NButton text type="primary" @click="goCreateProject">去创建项目</NButton>
+      </NAlert>
       <NForm label-placement="top">
         <NFormItem label="项目">
           <NSelect

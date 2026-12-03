@@ -109,6 +109,94 @@ def test_a_stolen_lease_still_kills_the_worker(
     assert supervisor._proc is not None and supervisor._proc.poll() is not None
     row = service.get_thread(thread_id)
     assert row is not None and row["status"] == "PENDING"
+    assert [message["role"] for message in service.list_messages(thread_id)] == ["user"]
+    assert service.usage_summary(thread_id)["calls"] == 0
+    assert service.list_tool_calls(thread_id) == []
+
+
+def test_stale_owner_cannot_commit_worker_writes_after_reclaim(
+    service: ThreadService, settings: Settings
+) -> None:
+    thread_id = _thread(service, settings)
+    old_owner = "owner-old"
+    new_owner = "owner-new"
+    assert service.claim(thread_id, old_owner, ttl_s=30.0)
+    step_id, attempt = service.begin_step(thread_id, 1, owner=old_owner)
+    intent = service.begin_tool_call(
+        thread_id,
+        "call_old",
+        "fs_write",
+        {"path": "hello.txt", "content": "hello"},
+        "write",
+        step_id=step_id,
+        owner=old_owner,
+    )
+    assert service.recover(force=True) == [thread_id]
+    assert service.claim(thread_id, new_owner, ttl_s=30.0)
+
+    rejected = [
+        lambda: service.append_message(
+            thread_id, role="assistant", content="stale", owner=old_owner
+        ),
+        lambda: service.record_usage(
+            thread_id,
+            step_id,
+            model="scripted-demo",
+            prompt_tokens=10,
+            completion_tokens=5,
+            total_tokens=15,
+            owner=old_owner,
+        ),
+        lambda: service.record_tool_result(
+            thread_id,
+            "call_old",
+            "fs_write",
+            {"path": "hello.txt", "content": "hello"},
+            "write",
+            {"ok": True},
+            call_row_id=str(intent["id"]),
+            owner=old_owner,
+        ),
+        lambda: service.finish_step(thread_id, 1, attempt, owner=old_owner),
+        lambda: service.begin_step(thread_id, 2, owner=old_owner),
+        lambda: service.write_artifact(
+            thread_id, step_id, "stale.txt", "stale", owner=old_owner
+        ),
+        lambda: service.complete(thread_id, summary="stale", owner=old_owner),
+        lambda: service.append_event(
+            thread_id, "worker.started", actor="supervisor", owner=old_owner
+        ),
+    ]
+    for commit in rejected:
+        with pytest.raises(LeaseLost):
+            commit()
+
+    row = service.get_thread(thread_id)
+    assert row is not None and row["status"] == "RUNNING"
+    assert [message["role"] for message in service.list_messages(thread_id)] == [
+        "user",
+        "tool",
+    ]
+    assert service.usage_summary(thread_id)["calls"] == 0
+    calls = service.list_tool_calls(thread_id)
+    assert len(calls) == 1 and calls[0]["status"] == "unknown"
+    assert not (settings.workspaces_dir / "lease" / "stale.txt").exists()
+    assert len(service.list_steps(thread_id)) == 1
+
+    service.append_message(
+        thread_id, role="assistant", content="current", owner=new_owner
+    )
+    service.record_usage(
+        thread_id,
+        None,
+        model="scripted-demo",
+        prompt_tokens=10,
+        completion_tokens=5,
+        total_tokens=15,
+        owner=new_owner,
+    )
+    assert service.complete(thread_id, summary="done", owner=new_owner) == "COMPLETED"
+    assert service.usage_summary(thread_id)["calls"] == 1
 
 
 def test_renewal_after_a_clean_finish_is_not_a_lease_loss(

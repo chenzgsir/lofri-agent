@@ -44,6 +44,41 @@ def test_slides_create_is_one_tool_call(
     assert artifacts[-1]["rel_path"] == "slides/deck.pptx"
 
 
+def test_doc_create_supports_tables(
+    service: ThreadService, settings: Settings, tmp_path: Path
+) -> None:
+    docx = pytest.importorskip("docx")
+    thread_id = _thread(service, settings, tmp_path)
+    result = execute_tool(
+        service,
+        thread_id,
+        None,
+        "doc_create",
+        {
+            "path": "docs/report.docx",
+            "title": "Report",
+            "sections": [
+                {
+                    "heading": "Summary",
+                    "body": "Numbers below.",
+                    "table": {
+                        "headers": ["Metric", "Value"],
+                        "rows": [["Users", "10"], ["Revenue", "99"]],
+                    },
+                }
+            ],
+        },
+    )
+    assert result["ok"] is True
+    assert result["tables"] == 1
+    target = Path(settings.workspaces_dir) / "office" / "docs" / "report.docx"
+    document = docx.Document(str(target))
+    assert len(document.tables) == 1
+    table = document.tables[0]
+    assert [cell.text for cell in table.rows[0].cells] == ["Metric", "Value"]
+    assert [cell.text for cell in table.rows[2].cells] == ["Revenue", "99"]
+
+
 def test_office_tools_do_not_use_shell(
     service: ThreadService, settings: Settings, tmp_path: Path
 ) -> None:

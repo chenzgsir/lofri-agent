@@ -9,6 +9,7 @@ from lofri.llm.client import LLMResponse
 from lofri.service.thread_service import ThreadService
 from lofri.store.db import Database
 from lofri.superagent import SuperagentService
+from lofri.superagent.effects import EffectRunner
 from lofri.superagent.main_session import MainSession
 from lofri.superagent.router import RouterEngine
 
@@ -335,6 +336,37 @@ def test_main_session_replays_history_across_candidates(
     assert replayed[-1]["role"] == "user"
     assert any(first in str(item.get("content")) for item in replayed[1:-1])
     assert all(item["role"] != "tool" for item in replayed)
+
+
+def test_main_session_replays_worker_reports_as_untrusted_context(
+    router: RouterEngine, service: ThreadService, tmp_path: Path
+) -> None:
+    first = _candidate(router, service, tmp_path, index=1)
+    llm = _RecordingRouterLLM()
+    session = MainSession(router.db, router, llm=llm)
+    session.run_once()
+    candidate = next(item for item in router.list_candidates() if item["id"] == first)
+    ticket_id = router.service.evaluate(candidate["trigger_id"])["ticket_id"]
+    assignment = router.service.assign_ticket(ticket_id, project_name="demo")
+    router.service.report(
+        assignment["assignment_id"], kind="ready", summary="documentation updated"
+    )
+    EffectRunner(router.db, router, launch=lambda _thread_id: None).run_due()
+    assert any(
+        "Worker report ready: documentation updated" in str(item.get("content"))
+        for item in router.main_session()["messages"]
+    )
+
+    _candidate(router, service, tmp_path, index=2)
+    session.run_once()
+
+    report = "Worker report ready: documentation updated"
+    assert len(llm.seen) == 2
+    assert any(
+        item["role"] == "user" and report in item["content"]
+        for item in llm.seen[1]
+    )
+    assert [item["role"] for item in llm.seen[1]].count("system") == 1
 
 
 def test_main_session_trims_history_to_char_budget(

@@ -7,10 +7,15 @@ are safe: one wins and the other's supervisor refuses before touching state.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from lofri.errors import ConflictError, LofriError
 from lofri.server.runs import RunManager
 from lofri.server.schemas import RunRequest
 from lofri.service.thread_service import ThreadService
+
+if TYPE_CHECKING:
+    from lofri.service.iteration import IterationService
 
 
 class Scheduler:
@@ -22,19 +27,24 @@ class Scheduler:
         max_concurrent: int = 2,
         batch: int = 10,
         retry_blocked_every: int = 30,
+        iteration: IterationService | None = None,
     ) -> None:
         self.service = service
         self.run_manager = run_manager
+        self.iteration = iteration
         self.max_concurrent = max(1, max_concurrent)
         self.batch = max(1, batch)
         self.retry_blocked_every = max(1, retry_blocked_every)
         self.dispatched = 0
         self.blocked: dict[str, str] = {}
+        self.iterations: list[dict[str, Any]] = []
         self._ticks = 0
         self._blocked_at: dict[str, int] = {}
 
     def tick(self) -> list[str]:
         self._ticks += 1
+        if self.iteration is not None:
+            self.iterations = self.iteration.tick()
         capacity = self.max_concurrent - self.run_manager.active_count()
         if capacity <= 0:
             return []

@@ -44,6 +44,7 @@ def create_document(
         raise OfficeError("python-docx is not installed") from exc
     document = Document()
     document.add_heading(title, level=0)
+    tables = 0
     for section in sections:
         heading = str(section.get("heading") or "")
         if heading:
@@ -51,9 +52,29 @@ def create_document(
         body = str(section.get("body") or "")
         if body:
             document.add_paragraph(body)
+        table_spec = section.get("table")
+        if isinstance(table_spec, dict):
+            headers = [str(cell) for cell in table_spec.get("headers") or []]
+            rows = [
+                [str(cell) for cell in row] for row in table_spec.get("rows") or []
+            ]
+            columns = max([len(headers), *(len(row) for row in rows)], default=0)
+            if columns:
+                table = document.add_table(
+                    rows=(1 if headers else 0) + len(rows), cols=columns
+                )
+                table.style = "Table Grid"
+                offset = 1 if headers else 0
+                if headers:
+                    for index, cell in enumerate(headers):
+                        table.cell(0, index).text = cell
+                for row_index, row in enumerate(rows):
+                    for column_index, cell in enumerate(row):
+                        table.cell(row_index + offset, column_index).text = cell
+                tables += 1
     buffer = io.BytesIO()
     document.save(buffer)
-    return buffer.getvalue(), {"sections": len(sections)}
+    return buffer.getvalue(), {"sections": len(sections), "tables": tables}
 
 
 def create_workbook(

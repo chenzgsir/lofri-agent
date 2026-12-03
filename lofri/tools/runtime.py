@@ -122,7 +122,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "shell_exec",
-            "description": "Run a shell command in the workspace. Requires approval.",
+            "description": (
+                "Run a shell command in the workspace using the host default shell "
+                "(cmd.exe on Windows, /bin/sh on POSIX). Project-approved test commands "
+                "may run without approval; other commands require approval."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -130,6 +134,30 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "timeout_s": {"type": "integer", "minimum": 1, "maximum": 300},
                 },
                 "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "async_exec",
+            "description": (
+                "Start a shell command without blocking, then query, wait for, or stop it. "
+                "Starting uses the same approval and sandbox policy as shell_exec."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["start", "status", "wait", "stop"],
+                    },
+                    "command": {"type": "string"},
+                    "timeout_s": {"type": "integer", "minimum": 1, "maximum": 300},
+                    "job_id": {"type": "string"},
+                    "wait_s": {"type": "integer", "minimum": 1, "maximum": 300},
+                },
+                "required": ["action"],
             },
         },
     },
@@ -236,7 +264,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "doc_create",
-            "description": "Create a DOCX document directly; one tool call.",
+            "description": (
+                "Create a DOCX document directly; one tool call. "
+                "Each section may include a table with headers and rows."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -249,6 +280,22 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                             "properties": {
                                 "heading": {"type": "string"},
                                 "body": {"type": "string"},
+                                "table": {
+                                    "type": "object",
+                                    "properties": {
+                                        "headers": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                        "rows": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "array",
+                                                "items": {"type": "string"},
+                                            },
+                                        },
+                                    },
+                                },
                             },
                         },
                     },
@@ -431,6 +478,8 @@ def _submit_review(
     step_id: str | None,
     workspace: Path,
     args: dict[str, Any],
+    *,
+    owner: str | None = None,
 ) -> dict[str, Any]:
     verdict = str(args.get("verdict", "")).strip()
     if verdict not in _VERDICTS:
@@ -479,7 +528,9 @@ def _submit_review(
     for name, content in (("review.json", payload), ("review.md", markdown)):
         target = _resolve(workspace, name)
         target.write_text(content, encoding="utf-8")
-        artifact_id = service.write_artifact(thread_id, step_id, name, content)
+        artifact_id = service.write_artifact(
+            thread_id, step_id, name, content, owner=owner
+        )
         artifacts.append({"id": artifact_id, "name": name})
     return {
         "ok": True,
@@ -532,6 +583,8 @@ def execute_tool(
     step_id: str | None,
     name: str,
     args: dict[str, Any],
+    *,
+    owner: str | None = None,
 ) -> dict[str, Any]:
     workspace = _workspace(service, thread_id)
     name = _TOOL_ALIASES.get(name, name)
@@ -580,7 +633,9 @@ def execute_tool(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(encoded)
         relative = target.relative_to(workspace).as_posix()
-        artifact_id = service.write_artifact(thread_id, step_id, relative, content)
+        artifact_id = service.write_artifact(
+            thread_id, step_id, relative, content, owner=owner
+        )
         return {"ok": True, "path": relative, "bytes": len(encoded), "artifact_id": artifact_id}
 
     if name == "fs_list":
@@ -659,7 +714,9 @@ def execute_tool(
             raise ToolError(f"content too large ({len(encoded)} bytes)")
         target.write_bytes(encoded)
         relative = target.relative_to(workspace).as_posix()
-        artifact_id = service.write_artifact(thread_id, step_id, relative, updated)
+        artifact_id = service.write_artifact(
+            thread_id, step_id, relative, updated, owner=owner
+        )
         return {
             "ok": True,
             "path": relative,
@@ -730,7 +787,7 @@ def execute_tool(
             except office.OfficeError as exc:
                 raise ToolError(str(exc)) from exc
         artifact_id = service.write_artifact_bytes_at(
-            thread_id, step_id, relative, data
+            thread_id, step_id, relative, data, owner=owner
         )
         return {
             "ok": True,
@@ -822,7 +879,9 @@ def execute_tool(
         return {"ok": False, "error": f"unsupported git action: {action}"}
 
     if name == "review_submit":
-        return _submit_review(service, thread_id, step_id, workspace, args)
+        return _submit_review(
+            service, thread_id, step_id, workspace, args, owner=owner
+        )
 
     if name == "finish":
         return {
@@ -832,6 +891,32 @@ def execute_tool(
         }
 
     raise ToolError(f"unknown tool: {name}")
+
+
+def start_async_shell(
+    service: ThreadService, thread_id: str, args: dict[str, Any]
+) -> Any:
+    command = str(args.get("command", ""))
+    if not command.strip():
+        raise ToolError("empty command")
+    timeout_s = max(1, min(int(args.get("timeout_s", 60) or 60), 300))
+    workspace = _workspace(service, thread_id)
+    sandbox = _sandbox_for(service, thread_id)
+    env = _env_vars(service, thread_id)
+    container = sandbox.name == "docker"
+    process = sandbox.start(
+        command,
+        cwd=workspace,
+        allow_network=False,
+        env=None if container else env,
+    )
+    process.timeout_s = timeout_s
+    process.env_warning = (
+        "project env is not applied inside the docker sandbox; bake the dependencies into the image"
+        if container and env
+        else None
+    )
+    return process
 
 
 def tool_result_content(result: dict[str, Any]) -> str:

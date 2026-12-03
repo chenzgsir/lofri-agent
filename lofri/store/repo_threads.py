@@ -179,6 +179,7 @@ def update_status_cas(
     error: str | None = None,
     set_started: bool = False,
     set_ended: bool = False,
+    clear_ended: bool = False,
     attempt: int | None = None,
 ) -> bool:
     fields = ["status = ?", "updated_at = ?"]
@@ -192,6 +193,8 @@ def update_status_cas(
     if set_ended:
         fields.append("ended_at = ?")
         params.append(now or utcnow_iso())
+    if clear_ended:
+        fields.append("ended_at = NULL")
     if attempt is not None:
         fields.append("attempt = ?")
         params.append(attempt)

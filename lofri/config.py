@@ -36,11 +36,17 @@ class Settings(BaseSettings):
     auto_provision: bool = True
     log_level: str = "INFO"
 
+    # Feishu channel (lark-cli owns auth; only the webhook secret lives here).
+    feishu_webhook_secret: str | None = None
+    feishu_verification_token: str | None = None
+
     # LLM (OpenAI-compatible or native Anthropic). Key stays in the parent process only.
     llm_provider: str = "auto"  # auto | provider id | custom
     llm_base_url: str | None = None
     llm_api_key: str | None = None
     llm_model: str | None = None
+    llm_free_model: str = "hungerg-free"
+    llm_prefer_free_for_iteration: bool = True
     llm_timeout_s: float = 60.0
     llm_max_steps: int = 12
 

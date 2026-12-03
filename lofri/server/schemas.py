@@ -46,6 +46,8 @@ class ThreadSummary(BaseModel):
     attempt: int
     priority: int
     used_tokens: int
+    used_usd: float = 0.0
+    error: str | None = None
     created_at: str
     updated_at: str
     summary: str = ""
@@ -135,6 +137,7 @@ class ModelOut(BaseModel):
     tools: bool = True
     vision: bool = False
     known: bool = True
+    free: bool = False
 
 
 class UseLlmRequest(BaseModel):
@@ -288,6 +291,22 @@ class SuperagentRouteRequest(BaseModel):
     decisions: list[SuperagentRouteItem] = Field(min_length=1, max_length=20)
 
 
+class SuperagentGoalRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    goal: str = Field(min_length=1, max_length=8000)
+    source_id: str = Field(min_length=1)
+    actor: str = Field(min_length=1, max_length=100)
+    project: str = Field(min_length=1, max_length=100)
+    max_iterations: int = Field(default=3, ge=1, le=20)
+    max_items: int = Field(default=3, ge=1, le=10)
+    auto_plan: bool = True
+
+
+class SuperagentGoalItemConfirmRequest(BaseModel):
+    evidence: str = Field(min_length=1, max_length=2000)
+    actor: str = Field(min_length=1, max_length=100, default="person")
+
+
 class HealthOut(BaseModel):
     status: str
     version: str
@@ -295,3 +314,37 @@ class HealthOut(BaseModel):
     schema_version: int
     ui_available: bool
     llm: LlmInfoOut
+
+
+class AttachmentIn(BaseModel):
+    name: str = Field(default="", max_length=255)
+    path: str = Field(default="", max_length=500)
+    content_base64: str = Field(min_length=1)
+
+
+class SimpleCommandRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+    project: str | None = None
+    mode: str = Field(default="auto", pattern="^(auto|task|ask)$")
+    attachments: list[AttachmentIn] = Field(default_factory=list)
+
+
+class SimpleCommandResponse(BaseModel):
+    kind: str
+    thread_id: str | None = None
+    title: str | None = None
+    project: str | None = None
+    answer: str | None = None
+    run_state: str | None = None
+    attachments: list[str] | None = None
+    run_error: str | None = None
+
+
+class AppendRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+
+
+class AppendResponse(BaseModel):
+    thread_id: str
+    state: str
+    status: str

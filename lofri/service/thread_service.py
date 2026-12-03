@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sqlite3
 import subprocess
+from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from lofri.config import Settings
-from lofri.errors import ConflictError, NotFoundError
+from lofri.errors import ConflictError, LeaseLost, NotFoundError
 from lofri.events.models import Event, EventType
 from lofri.ids import new_id
 from lofri.llm.registry import usage_usd
@@ -41,13 +43,40 @@ class ThreadService:
         self.max_attempts = max_attempts
         self.home = home
 
+    def _require_lease_owner(
+        self,
+        conn: sqlite3.Connection,
+        thread_id: str,
+        owner: str | None,
+        *,
+        allow_released: bool = False,
+    ) -> None:
+        if owner is None:
+            return
+        thread = repo_threads.get_thread(conn, thread_id)
+        if thread is None:
+            raise NotFoundError(f"thread not found: {thread_id}")
+        if allow_released and thread["status"] in {
+            "COMPLETED",
+            "FAILED",
+            "CANCELLED",
+            "SUSPENDED",
+            "WAITING_APPROVAL",
+            "WAITING_INPUT",
+        }:
+            return
+        if not repo_leases.owned(
+            conn, resource=repo_leases.thread_resource(thread_id), owner=owner
+        ):
+            raise LeaseLost(f"thread {thread_id} is no longer owned by {owner}")
+
     # ---------------------------------------------------------------- projects
     def create_project(self, name: str, workspace_dir: str | Path) -> str:
         workspace = Path(workspace_dir).expanduser().resolve()
-        workspace.mkdir(parents=True, exist_ok=True)
         with self.db.transaction() as conn:
             if repo_projects.get_project_by_name(conn, name) is not None:
                 raise ConflictError(f"project already exists: {name}")
+            workspace.mkdir(parents=True, exist_ok=True)
             return repo_projects.create_project(conn, name=name, workspace_dir=str(workspace))
 
     def ensure_project(self, name: str, workspace_dir: str | Path) -> str:
@@ -249,8 +278,11 @@ class ThreadService:
             ttl_s=ttl_s,
         )
 
-    def begin_step(self, thread_id: str, step_no: int, *, phase: str = "llm") -> tuple[str, int]:
+    def begin_step(
+        self, thread_id: str, step_no: int, *, phase: str = "llm", owner: str | None = None
+    ) -> tuple[str, int]:
         with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner)
             thread = repo_threads.get_thread(conn, thread_id)
             if thread is None:
                 raise NotFoundError(f"thread not found: {thread_id}")
@@ -283,8 +315,10 @@ class ThreadService:
         *,
         status: str = "succeeded",
         output: dict[str, Any] | None = None,
+        owner: str | None = None,
     ) -> None:
         with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner)
             output_json = json.dumps(output, ensure_ascii=False) if output is not None else None
             step_id_row = conn.execute(
                 "SELECT id FROM steps WHERE thread_id = ? AND step_no = ? AND attempt = ?",
@@ -311,11 +345,17 @@ class ThreadService:
             )
 
     def write_artifact(
-        self, thread_id: str, step_id: str | None, name: str, content: str
+        self,
+        thread_id: str,
+        step_id: str | None,
+        name: str,
+        content: str,
+        *,
+        owner: str | None = None,
     ) -> str:
         """Write a file into the project workspace and record it (I/O outside the tx)."""
         return self.write_artifact_bytes_at(
-            thread_id, step_id, name, content.encode("utf-8")
+            thread_id, step_id, name, content.encode("utf-8"), owner=owner
         )
 
     def write_artifact_bytes_at(
@@ -324,8 +364,12 @@ class ThreadService:
         step_id: str | None,
         relative_path: str,
         data: bytes,
+        *,
+        owner: str | None = None,
     ) -> str:
         """Write bytes at a workspace-relative path and record the artifact."""
+        with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner)
         thread = self.get_thread(thread_id)
         if thread is None:
             raise NotFoundError(f"thread not found: {thread_id}")
@@ -338,6 +382,7 @@ class ThreadService:
         target.write_bytes(data)
         rel_path = target.relative_to(workspace).as_posix()
         with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner)
             artifact_id = repo_artifacts.insert_artifact(
                 conn,
                 thread_id=thread_id,
@@ -364,10 +409,14 @@ class ThreadService:
         *,
         actor: str = "system",
         extra: dict[str, Any] | None = None,
+        _conn: sqlite3.Connection | None = None,
+        owner: str | None = None,
     ) -> str:
         from lofri.service.state_machine import next_status
 
-        with self.db.transaction() as conn:
+        transaction = self.db.transaction() if _conn is None else nullcontext(_conn)
+        with transaction as conn:
+            self._require_lease_owner(conn, thread_id, owner)
             thread = repo_threads.get_thread(conn, thread_id)
             if thread is None:
                 raise NotFoundError(f"thread not found: {thread_id}")
@@ -381,6 +430,7 @@ class ThreadService:
                 target,
                 error=(extra or {}).get("error") if target == "FAILED" else None,
                 set_ended=set_ended,
+                clear_ended=current == "COMPLETED" and target == "PENDING",
             )
             if not ok:
                 raise ConflictError(f"thread {thread_id} changed concurrently")
@@ -393,13 +443,56 @@ class ThreadService:
                 actor=actor,
                 payload=payload,
             )
+            if target == "COMPLETED":
+                repo_threads.set_summary(
+                    conn, thread_id, str((extra or {}).get("summary") or "")
+                )
+            if current == "WAITING_APPROVAL" and target != "WAITING_APPROVAL":
+                self._withdraw_pending_approvals(
+                    conn, thread_id, reason=f"thread {target.lower()}", actor=actor
+                )
             if set_ended or target == "SUSPENDED":
-                repo_leases.release(conn, repo_leases.thread_resource(thread_id))
+                repo_leases.release(
+                    conn, repo_leases.thread_resource(thread_id), owner=owner
+                )
         return target
 
-    def complete(self, thread_id: str, *, actor: str = "worker", summary: str = "") -> str:
-        target = self.transition(thread_id, "complete", actor=actor, extra={"summary": summary})
+    def _withdraw_pending_approvals(
+        self,
+        conn: sqlite3.Connection,
+        thread_id: str,
+        *,
+        reason: str,
+        actor: str,
+    ) -> None:
+        """A thread that left WAITING_APPROVAL can no longer be approved."""
+        expired = repo_approvals.expire_pending(conn, thread_id, reason=reason)
+        if not expired:
+            return
+        repo_tool_calls.cancel_awaiting(conn, thread_id, error=reason)
+        for row in expired:
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.APPROVAL_EXPIRED,
+                actor=actor,
+                payload={"approval_id": str(row["id"]), "reason": reason},
+            )
+
+
+    def complete(
+        self,
+        thread_id: str,
+        *,
+        actor: str = "worker",
+        summary: str = "",
+        owner: str | None = None,
+    ) -> str:
+        target = self.transition(
+            thread_id, "complete", actor=actor, extra={"summary": summary}, owner=owner
+        )
         with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner, allow_released=True)
             repo_events.append_event(
                 conn,
                 thread_id=thread_id,
@@ -410,10 +503,16 @@ class ThreadService:
         return target
 
     def interrupt_steps(
-        self, thread_id: str, *, reason: str, actor: str = "supervisor"
+        self,
+        thread_id: str,
+        *,
+        reason: str,
+        actor: str = "supervisor",
+        owner: str | None = None,
     ) -> list[int]:
         """Close in-flight steps when a run ends with no chance of replay."""
         with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner)
             interrupted = repo_steps.interrupt_running(conn, thread_id)
             if interrupted:
                 repo_events.append_event(
@@ -425,9 +524,14 @@ class ThreadService:
                 )
             return interrupted
 
-    def fail(self, thread_id: str, error: str, *, actor: str = "worker") -> str:
-        target = self.transition(thread_id, "fail", actor=actor, extra={"error": error})
+    def fail(
+        self, thread_id: str, error: str, *, actor: str = "worker", owner: str | None = None
+    ) -> str:
+        target = self.transition(
+            thread_id, "fail", actor=actor, extra={"error": error}, owner=owner
+        )
         with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner, allow_released=True)
             repo_events.append_event(
                 conn,
                 thread_id=thread_id,
@@ -437,12 +541,24 @@ class ThreadService:
             )
         return target
 
-    def suspend(self, thread_id: str, reason: str, *, actor: str = "worker") -> str:
+    def suspend(
+        self,
+        thread_id: str,
+        reason: str,
+        *,
+        actor: str = "worker",
+        owner: str | None = None,
+    ) -> str:
         """Park a running thread for later resume instead of failing it."""
         target = self.transition(
-            thread_id, "suspend", actor=actor, extra={"summary": reason}
+            thread_id,
+            "suspend",
+            actor=actor,
+            extra={"summary": reason},
+            owner=owner,
         )
         with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner, allow_released=True)
             repo_events.append_event(
                 conn,
                 thread_id=thread_id,
@@ -451,6 +567,68 @@ class ThreadService:
                 payload={"reason": reason},
             )
         return target
+
+    def suspend_transient_llm_failure(
+        self,
+        thread_id: str,
+        *,
+        owner: str,
+        reason: str,
+        event_payload: dict[str, Any],
+        exit_code: int | None,
+    ) -> str:
+        with self.db.transaction() as conn:
+            thread = repo_threads.get_thread(conn, thread_id)
+            if thread is None:
+                raise NotFoundError(f"thread not found: {thread_id}")
+            if str(thread["status"]) != "RUNNING":
+                raise ConflictError(
+                    f"thread {thread_id} is {thread['status']}, expected RUNNING"
+                )
+            self._require_lease_owner(conn, thread_id, owner)
+            interrupted = repo_steps.interrupt_running(conn, thread_id)
+            if interrupted:
+                repo_events.append_event(
+                    conn,
+                    thread_id=thread_id,
+                    type=EventType.STEP_INTERRUPTED,
+                    actor="supervisor",
+                    payload={"steps": interrupted, "reason": "llm_transient_exhausted"},
+                )
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.LLM_ERROR,
+                actor="supervisor",
+                payload=event_payload,
+            )
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.WORKER_EXITED,
+                actor="supervisor",
+                payload={
+                    **event_payload,
+                    "exit_code": exit_code,
+                    "reason": "llm_transient_exhausted",
+                },
+            )
+            target = self.transition(
+                thread_id,
+                "suspend",
+                actor="supervisor",
+                extra={"summary": reason},
+                _conn=conn,
+                owner=owner,
+            )
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.THREAD_SUSPENDED,
+                actor="supervisor",
+                payload={"reason": reason},
+            )
+            return target
 
     def recover(self, *, force: bool = False) -> list[str]:
         from lofri.scheduler.recovery import recover
@@ -466,9 +644,11 @@ class ThreadService:
         max_wall_seconds: int | None = None,
         max_steps: int | None = None,
         actor: str = "user",
+        owner: str | None = None,
     ) -> dict[str, Any]:
         """Raise a thread's caps; the spend already recorded is never reset."""
         with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner)
             thread = repo_threads.get_thread(conn, thread_id)
             if thread is None:
                 raise NotFoundError(f"thread not found: {thread_id}")
@@ -590,8 +770,12 @@ class ThreadService:
         actor: str = "system",
         payload: dict[str, Any] | None = None,
         step_id: str | None = None,
+        owner: str | None = None,
     ) -> Event:
         with self.db.transaction() as conn:
+            self._require_lease_owner(
+                conn, thread_id, owner, allow_released=True
+            )
             return repo_events.append_event(
                 conn,
                 thread_id=thread_id,
@@ -610,8 +794,10 @@ class ThreadService:
         content: str | None = None,
         tool_calls: list[dict[str, Any]] | None = None,
         tool_call_id: str | None = None,
+        owner: str | None = None,
     ) -> dict[str, Any]:
         with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner)
             return repo_messages.append_message(
                 conn,
                 thread_id=thread_id,
@@ -767,13 +953,93 @@ class ThreadService:
             "messages": self.list_messages(thread_id),
         }
 
-    def get_tool_call(self, tool_call_id: str | None) -> sqlite3.Row | None:
+    def get_tool_call(
+        self, tool_call_id: str | None, *, thread_id: str | None = None
+    ) -> sqlite3.Row | None:
         if not tool_call_id:
             return None
-        return repo_tool_calls.get_by_call_id(self.db.conn, tool_call_id)
+        return repo_tool_calls.get_by_call_id(
+            self.db.conn, tool_call_id, thread_id=thread_id
+        )
+
+    def has_tool_result_message(self, thread_id: str, tool_call_id: str) -> bool:
+        return repo_messages.has_tool_result(self.db.conn, thread_id, tool_call_id)
 
     def list_tool_calls(self, thread_id: str) -> list[sqlite3.Row]:
         return repo_tool_calls.list_for_thread(self.db.conn, thread_id)
+
+    def begin_tool_call(
+        self,
+        thread_id: str,
+        tool_call_id: str | None,
+        tool: str,
+        args: dict[str, Any],
+        risk: str,
+        *,
+        step_id: str | None = None,
+        owner: str | None = None,
+    ) -> sqlite3.Row:
+        """Persist execution intent before a tool can produce an external side effect."""
+        canonical = json.dumps(
+            args, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+        )
+        dedupe_key = hashlib.sha256(
+            f"{thread_id}\0{tool}\0{canonical}".encode()
+        ).hexdigest()
+        with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner)
+            thread = repo_threads.get_thread(conn, thread_id)
+            if thread is None:
+                raise NotFoundError(f"thread not found: {thread_id}")
+            if thread["status"] != "RUNNING":
+                raise ConflictError(f"thread {thread_id} is {thread['status']}, expected RUNNING")
+            existing = (
+                repo_tool_calls.get_by_call_id(
+                    conn, tool_call_id, thread_id=thread_id
+                )
+                if tool_call_id
+                else None
+            )
+            reused = existing is not None
+            if existing is not None:
+                status = str(existing["status"])
+                if status in {"unknown", "denied"}:
+                    raise ConflictError(f"tool call {tool_call_id} is {status}")
+                row_id = str(existing["id"])
+                if status not in {"running", "succeeded"} and not repo_tool_calls.mark_running(
+                    conn, row_id, step_id=step_id, risk=risk
+                ):
+                    raise ConflictError(f"tool call {tool_call_id} changed while starting")
+            else:
+                row_id = repo_tool_calls.create_tool_call(
+                    conn,
+                    thread_id=thread_id,
+                    step_id=step_id,
+                    tool_name=tool,
+                    args=args,
+                    status="running",
+                    risk=risk,
+                    tool_call_id=tool_call_id,
+                    dedupe_key=dedupe_key,
+                    started_at=utcnow_iso(),
+                )
+            repo_events.append_event(
+                conn,
+                thread_id=thread_id,
+                type=EventType.TOOL_CALL_PROPOSED,
+                actor="supervisor",
+                step_id=step_id,
+                payload={
+                    "tool_call_id": tool_call_id,
+                    "tool": tool,
+                    "risk": risk,
+                    "dedupe_key": dedupe_key,
+                    "reused": reused,
+                },
+            )
+            row = repo_tool_calls.get_tool_call(conn, row_id)
+            assert row is not None
+            return row
 
     def park_tool_call(
         self,
@@ -783,9 +1049,11 @@ class ThreadService:
         args: dict[str, Any],
         tool_call_id: str | None,
         decision: ToolDecision,
+        owner: str | None = None,
     ) -> str:
         """Persist an awaiting-approval tool call and park the thread. Returns approval id."""
         with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner)
             thread = repo_threads.get_thread(conn, thread_id)
             if thread is None:
                 raise NotFoundError(f"thread not found: {thread_id}")
@@ -861,7 +1129,9 @@ class ThreadService:
                     "risk": decision.risk,
                 },
             )
-            repo_leases.release(conn, repo_leases.thread_resource(thread_id))
+            repo_leases.release(
+                conn, repo_leases.thread_resource(thread_id), owner=owner
+            )
             return approval_id
 
     def record_tool_result(
@@ -872,23 +1142,31 @@ class ThreadService:
         args: dict[str, Any],
         risk: str,
         result: dict[str, Any],
+        *,
+        call_row_id: str | None = None,
+        owner: str | None = None,
     ) -> None:
         with self.db.transaction() as conn:
-            existing = repo_tool_calls.get_by_call_id(conn, tool_call_id) if tool_call_id else None
-            if existing is None:
-                row_id = repo_tool_calls.create_tool_call(
-                    conn,
-                    thread_id=thread_id,
-                    step_id=None,
-                    tool_name=tool,
-                    args=args,
-                    status="running",
-                    risk=risk,
-                    tool_call_id=tool_call_id,
-                )
+            self._require_lease_owner(conn, thread_id, owner)
+            if call_row_id:
+                existing = repo_tool_calls.get_tool_call(conn, call_row_id)
+                if existing is not None and existing["thread_id"] != thread_id:
+                    raise ConflictError("tool intent belongs to another thread")
             else:
-                row_id = str(existing["id"])
-            repo_tool_calls.set_status(conn, row_id, "succeeded", result=result)
+                existing = (
+                    repo_tool_calls.get_by_call_id(
+                        conn, tool_call_id, thread_id=thread_id
+                    )
+                    if tool_call_id
+                    else None
+                )
+            if existing is None:
+                raise ConflictError("tool result has no persisted execution intent")
+            if existing["status"] == "unknown":
+                raise ConflictError("cannot overwrite an unknown tool result")
+            repo_tool_calls.set_status(
+                conn, str(existing["id"]), "succeeded", result=result
+            )
 
     def record_tool_denied(
         self,
@@ -898,9 +1176,17 @@ class ThreadService:
         args: dict[str, Any],
         risk: str,
         reason: str,
+        owner: str | None = None,
     ) -> None:
         with self.db.transaction() as conn:
-            existing = repo_tool_calls.get_by_call_id(conn, tool_call_id) if tool_call_id else None
+            self._require_lease_owner(conn, thread_id, owner)
+            existing = (
+                repo_tool_calls.get_by_call_id(
+                    conn, tool_call_id, thread_id=thread_id
+                )
+                if tool_call_id
+                else None
+            )
             if existing is None:
                 row_id = repo_tool_calls.create_tool_call(
                     conn,
@@ -908,7 +1194,7 @@ class ThreadService:
                     step_id=None,
                     tool_name=tool,
                     args=args,
-                    status="running",
+                    status="denied",
                     risk=risk,
                     tool_call_id=tool_call_id,
                 )
@@ -922,7 +1208,12 @@ class ThreadService:
     def list_approvals(
         self, *, status: str | None = None, thread_id: str | None = None
     ) -> list[sqlite3.Row]:
-        return repo_approvals.list_approvals(self.db.conn, status=status, thread_id=thread_id)
+        return repo_approvals.list_approvals(
+            self.db.conn,
+            status=status,
+            thread_id=thread_id,
+            require_parked_thread=status == "pending",
+        )
 
     def decide_approval(
         self,
@@ -1022,8 +1313,10 @@ class ThreadService:
         total_tokens: int,
         latency_ms: int = 0,
         purpose: str = "agent",
+        owner: str | None = None,
     ) -> None:
         with self.db.transaction() as conn:
+            self._require_lease_owner(conn, thread_id, owner)
             thread = repo_threads.get_thread(conn, thread_id)
             if thread is None:
                 raise NotFoundError(f"thread not found: {thread_id}")

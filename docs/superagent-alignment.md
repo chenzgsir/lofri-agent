@@ -67,7 +67,7 @@ Source(webhook / poll)
 | Report | `sa_reports` | progress / waiting / ready / blocked / failed / dropped |
 | Attention | `sa_attentions` | 需要人的结构化问题；`answer` 持久化并回传 Executor |
 | Policy | `sa_policies` + `sa_source_policies` | allowlist、admission、规则、accept mode |
-| Watchdog | `superagent/watchdog.py` | **只读**巡检；只报告，不执行恢复 |
+| Watchdog | `superagent/watchdog.py` + `semantic_watchdog.py` | 确定性扫描 + 独立模型会话；只执行白名单基础设施修复，语义漂移升级人工 |
 
 ### 2.2 与现有 Lofri 模型的关系
 
@@ -97,7 +97,7 @@ Source(webhook / poll)
 10. 不允许 Story/Concept 膨胀：一个业务需求要么是现有概念的字段，要么是 prompt 文本。
 11. **Router 的 accept 不是授权**：Main Session 决定接单后仍须重算 gate/strength；配置了 LLM 也不能绕过 allowlist。
 12. **`ready` 不结束 Ticket**：只有 PR merged/closed，或该 Ticket 无 PR，才 ended。
-13. **Watchdog 只读**：只报告异常，不执行任何恢复动作；恢复由 recovery pass 负责。
+13. **Watchdog 修复受限**：独立持久会话判断进展与目标漂移；仅可重试有上限的幂等 Effect、恢复过期租约、为已有执行项目的已授权 Ticket 建 Assignment。禁止自动批准工具、修改预算/Policy/提示词或重放未知副作用；漂移只创建 Attention。
 14. **人类请求专用额外 slot**：只有 origin Eval strength = explicit 的 Ticket 可用，主动工作不得占用。
 15. **stored-work-first**：Effect / Outbound 先落库再执行，退避重试，同 Ticket 保序。
 
@@ -158,7 +158,7 @@ pending ──执行失败──> pending（退避重试：effect 2s→翻倍→
 
 ## 5. 数据模型
 
-当前 schema **v10**（`lofri/store/migrations/`）。
+当前 schema **v14**（`lofri/store/migrations/`）。
 
 `0004_superagent_core.sql`：
 
@@ -194,6 +194,9 @@ pending ──执行失败──> pending（退避重试：effect 2s→翻倍→
 - `0007` / `0008`：Executor Thread 的 workspace / 依赖环境
 - `0009`：`sa_attentions.answer`（答案持久化，回传 Executor）
 - `0010`：`sa_pull_requests`（repo, number, ticket_id, state, merged, html_url）
+- `0011`：Executor Thread `max_steps`
+- `0012` / `0013`：GoalPlanner 状态与 Thread 持续迭代
+- `0014`：`async_tool_jobs` 持久化异步工具作业
 
 所有表只通过 `store/` repository 访问。
 
@@ -244,7 +247,10 @@ PUT  /api/v1/superagent/policy
 GET  /api/v1/superagent/threads
 GET  /api/v1/superagent/threads/{id}
 GET  /api/v1/superagent/evals
-GET  /api/v1/superagent/watchdog                  # 只读巡检报告
+GET  /api/v1/superagent/watchdog                  # 扫描 + 语义巡检
+POST /api/v1/superagent/watchdog/run              # 强制语义巡检
+GET  /api/v1/superagent/watchdog/session          # 独立会话历史
+POST /api/v1/superagent/watchdog/ask              # 自然语言询问原因
 GET  /api/v1/superagent/attention-metrics         # 注意力指标
 POST /api/v1/superagent/passes                    # 手动触发后台 pass
 ```
@@ -285,7 +291,7 @@ Tabs：
 
 ## 8. 分阶段实施
 
-当前状态（2026-11-13，schema v10 / 240 tests）：
+当前状态（2026-11-26，schema v14 / 453 tests）：
 
 | 阶段 | 状态 | 说明 |
 | --- | --- | --- |
@@ -293,7 +299,7 @@ Tabs：
 | P1 领域核心 | 完成 | 状态机 / 事件 / 审计 / 故障注入测试 |
 | P2 GitHub Source | 完成 | webhook + 轮询双入口，共用同一 intake |
 | P3 Eval/Policy | 完成 | gate + assessment、off/observe/auto、Mandate revalidation |
-| P4 Execution 深度 | 完成 | retry/recovery、slot、Report、Attention、steer |
+| P4 Execution 深度 | 完成 | retry/recovery、slot、Report、Attention、steer、独立语义 Watchdog |
 | P5 Panel | 完成 | Overview/Source/Trigger/Eval/Execution/Router/Settings |
 | P6 后置 | 部分 | 注意力指标已做；Feishu / 多 Executor 调度 / 自动合并未做 |
 
@@ -302,8 +308,18 @@ Tabs：
 1. Router accept 路径必须重算 gate/strength，配置了 LLM 也不能绕过 allowlist。
 2. 订阅 fan-out：后续人工消息作为 Input 真正送达 Worker；Attention 答案回传 Executor。
 3. Effect/Outbound stored-work-first + 退避重试 + 同 Ticket 顺序；Eval 超时→unavailable；candidate 过期。
-4. PR 生命周期决定 Ticket 结束（`ready` 不结束）；只读 Watchdog；Source 轮询 + read_position。
+4. PR 生命周期决定 Ticket 结束（`ready` 不结束）；独立语义 Watchdog + 白名单修复；Source 轮询 + read_position。
 5. Main Session 长驻 + 历史回放（条数与字符预算）；人类请求专用额外 slot；注意力指标。
+
+### 高级能力实施边界（2026-11-26）
+
+依据官方文章与 `deepseek-ai/dsh-superagent-prototype@8c32a9d` 核对，文章设计不等于公开仓库已实现：
+
+- **异步工具**：文章定义 start/stop 与完成事件；仓库依赖外部 DSH Jobs 的 list/wait/kill。Lofri 已增加父进程持久化作业与 `async_exec(start/status/wait/stop)`，status 作为本项目的查询扩展，不宣称仓库已有同名协议。启动沿用 shell 审批与沙箱策略；完成、超时和停止写高级事件，租约丢失或进程中断置 `unknown` 且不自动重放。
+- **Inline/Spill 与链式召回**：仓库 `resources.ts` 已实现摘要、`read` 指针、分页和会话权限隔离；Lofri 将同一语义扩展到工具结果，并保留关联 ID 供有界多跳召回。
+- **投机执行**：仓库未实现推测结果回滚或副作用隔离；Lofri 仅允许策略门控的只读预研，不推测性写入、发送或审批。
+- **计算/环境分离**：文章主张无状态 Loop 与本地重状态 daemon；仓库仍是单机 Runtime + SQLite。Lofri 先分离执行与环境接口，不把本地沙箱包装成远端弹性计算。
+- **Channel**：仓库 `SourceKind.channel` 定义 allowed/send/link，Outbox 负责幂等与重试；Lofri 复用现有 Effect/Outbound 管线，不新增平行发送内核。
 
 ### P0（本次）设计对齐
 

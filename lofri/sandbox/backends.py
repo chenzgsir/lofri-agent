@@ -13,8 +13,13 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
+import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -62,6 +67,112 @@ class Sandbox:
     ) -> dict[str, Any]:
         raise NotImplementedError
 
+    def start(
+        self,
+        command: str | list[str],
+        *,
+        cwd: Path,
+        allow_network: bool = False,
+        env: dict[str, str] | None = None,
+    ) -> SandboxProcess:
+        raise NotImplementedError
+
+
+class SandboxProcess:
+    def __init__(
+        self,
+        process: subprocess.Popen[Any],
+        *,
+        sandbox: str,
+        stdout: Any,
+        stderr: Any,
+        container_name: str | None = None,
+    ) -> None:
+        self.process = process
+        self.sandbox = sandbox
+        self._stdout = stdout
+        self._stderr = stderr
+        self._container_name = container_name
+        self._lock = threading.RLock()
+        self._stopped = False
+        self._closed = False
+        self._result: dict[str, Any] | None = None
+
+    @property
+    def pid(self) -> int:
+        return int(self.process.pid)
+
+    def poll(self) -> dict[str, Any] | None:
+        with self._lock:
+            if self._result is not None:
+                return dict(self._result)
+            if self.process.poll() is None:
+                return None
+            if self._closed:
+                return None
+            self._closed = True
+            stdout, stderr = _read_output(self._stdout, self._stderr)
+            self._stdout.close()
+            self._stderr.close()
+            result = _process_result(self.sandbox, self.process.returncode, stdout, stderr)
+            if self._stopped:
+                result["stopped"] = True
+            if (
+                self.sandbox == "docker"
+                and self.process.returncode != 0
+                and "Cannot connect to the Docker daemon" in stderr
+            ):
+                result["error"] = "Docker daemon is not running"
+            self._result = result
+            return dict(result)
+
+    def stop(self) -> dict[str, Any] | None:
+        with self._lock:
+            if self._stopped:
+                return self.poll()
+            self._stopped = True
+        if self.process.poll() is None:
+            try:
+                if self._container_name is not None:
+                    subprocess.run(
+                        ["docker", "rm", "-f", self._container_name],
+                        capture_output=True,
+                        timeout=10,
+                        check=False,
+                    )
+                elif os.name == "nt":
+                    subprocess.run(
+                        ["taskkill", "/PID", str(self.pid), "/T", "/F"],
+                        capture_output=True,
+                        timeout=10,
+                        check=False,
+                    )
+                else:
+                    killpg = getattr(os, "killpg", None)
+                    if killpg is None:
+                        self.process.kill()
+                    else:
+                        killpg(self.process.pid, getattr(signal, "SIGKILL", 9))
+            except (OSError, subprocess.TimeoutExpired):
+                with suppress(OSError):
+                    self.process.kill()
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            with suppress(OSError):
+                self.process.kill()
+            self.process.wait(timeout=5)
+        return self.poll()
+
+
+def _read_output(stdout: Any, stderr: Any) -> tuple[str, str]:
+    def read(handle: Any) -> str:
+        handle.seek(0)
+        data = handle.read()
+        return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else str(data)
+
+    return read(stdout), read(stderr)
+
 
 class LocalSandbox(Sandbox):
     def __init__(self) -> None:
@@ -106,14 +217,58 @@ class LocalSandbox(Sandbox):
             return {"ok": False, "sandbox": self.name, "error": str(exc)}
         return _result(self.name, completed)
 
+    def start(
+        self,
+        command: str | list[str],
+        *,
+        cwd: Path,
+        allow_network: bool = False,
+        env: dict[str, str] | None = None,
+    ) -> SandboxProcess:
+        del allow_network
+        process_env = os.environ.copy()
+        for key in ("VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME"):
+            process_env.pop(key, None)
+        if env:
+            process_env.update(env)
+        stdout = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115
+        stderr = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115
+        kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            kwargs["start_new_session"] = True
+        try:
+            process = subprocess.Popen(
+                command,
+                shell=isinstance(command, str),
+                cwd=str(cwd),
+                stdout=stdout,
+                stderr=stderr,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=process_env,
+                **kwargs,
+            )
+        except OSError:
+            stdout.close()
+            stderr.close()
+            raise
+        return SandboxProcess(process, sandbox=self.name, stdout=stdout, stderr=stderr)
+
 
 def _result(sandbox: str, completed: subprocess.CompletedProcess[str]) -> dict[str, Any]:
-    stdout = completed.stdout or ""
-    stderr = completed.stderr or ""
+    return _process_result(
+        sandbox, completed.returncode, completed.stdout or "", completed.stderr or ""
+    )
+
+
+def _process_result(sandbox: str, returncode: int, stdout: str, stderr: str) -> dict[str, Any]:
     return {
-        "ok": completed.returncode == 0,
+        "ok": returncode == 0,
         "sandbox": sandbox,
-        "returncode": completed.returncode,
+        "returncode": returncode,
         "stdout": _truncate(stdout),
         "stderr": _truncate(stderr),
         "truncated": len(stdout) > 8192 or len(stderr) > 8192,
@@ -164,6 +319,37 @@ class OsSandbox(Sandbox):
             )
         raise SandboxUnavailable("OS sandbox is not available on this platform")
 
+    def start(
+        self,
+        command: str | list[str],
+        *,
+        cwd: Path,
+        allow_network: bool = False,
+        env: dict[str, str] | None = None,
+    ) -> SandboxProcess:
+        del env
+        args: list[str] = []
+        if sys.platform.startswith("linux"):
+            args = self._linux_args(command, cwd=cwd, allow_network=allow_network)
+        elif sys.platform == "darwin":
+            args = self._macos_args(command, cwd=cwd, allow_network=allow_network)
+        else:
+            raise SandboxUnavailable("OS sandbox is not available on this platform")
+        stdout = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115
+        stderr = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115
+        try:
+            process = subprocess.Popen(
+                args,
+                stdout=stdout,
+                stderr=stderr,
+                start_new_session=True,
+            )
+        except OSError:
+            stdout.close()
+            stderr.close()
+            raise
+        return SandboxProcess(process, sandbox=self.name, stdout=stdout, stderr=stderr)
+
     def _run_linux(
         self,
         command: str | list[str],
@@ -172,6 +358,13 @@ class OsSandbox(Sandbox):
         timeout_s: int,
         allow_network: bool,
     ) -> dict[str, Any]:
+        return self._spawn(
+            self._linux_args(command, cwd=cwd, allow_network=allow_network), timeout_s
+        )
+
+    def _linux_args(
+        self, command: str | list[str], *, cwd: Path, allow_network: bool
+    ) -> list[str]:
         bwrap = shutil.which("bwrap")
         if bwrap is None:
             raise SandboxUnavailable("bubblewrap (bwrap) is not installed")
@@ -195,7 +388,7 @@ class OsSandbox(Sandbox):
         for key, value in env.items():
             args.extend(["--setenv", key, value])
         args.extend(["--", *_command_argv(command)])
-        return self._spawn(args, timeout_s)
+        return args
 
     def _run_macos(
         self,
@@ -205,6 +398,13 @@ class OsSandbox(Sandbox):
         timeout_s: int,
         allow_network: bool,
     ) -> dict[str, Any]:
+        return self._spawn(
+            self._macos_args(command, cwd=cwd, allow_network=allow_network), timeout_s
+        )
+
+    def _macos_args(
+        self, command: str | list[str], *, cwd: Path, allow_network: bool
+    ) -> list[str]:
         sandbox_exec = shutil.which("sandbox-exec")
         if sandbox_exec is None:
             raise SandboxUnavailable("sandbox-exec is not available")
@@ -222,8 +422,7 @@ class OsSandbox(Sandbox):
         )
         if allow_network:
             profile += "(allow network*)\n"
-        args = [sandbox_exec, "-p", profile, *_command_argv(command)]
-        return self._spawn(args, timeout_s)
+        return [sandbox_exec, "-p", profile, *_command_argv(command)]
 
     def _spawn(self, args: list[str], timeout_s: int) -> dict[str, Any]:
         try:
@@ -266,6 +465,51 @@ class DockerSandbox(Sandbox):
         allow_network: bool = False,
         env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        return _spawn_docker(
+            self._args(command, cwd=cwd, allow_network=allow_network, env=env), timeout_s
+        )
+
+    def start(
+        self,
+        command: str | list[str],
+        *,
+        cwd: Path,
+        allow_network: bool = False,
+        env: dict[str, str] | None = None,
+    ) -> SandboxProcess:
+        container_name = f"lofri-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+        args = self._args(
+            command,
+            cwd=cwd,
+            allow_network=allow_network,
+            env=env,
+            container_name=container_name,
+        )
+        stdout = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115
+        stderr = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115
+        try:
+            process = subprocess.Popen(args, stdout=stdout, stderr=stderr)
+        except OSError:
+            stdout.close()
+            stderr.close()
+            raise
+        return SandboxProcess(
+            process,
+            sandbox=self.name,
+            stdout=stdout,
+            stderr=stderr,
+            container_name=container_name,
+        )
+
+    def _args(
+        self,
+        command: str | list[str],
+        *,
+        cwd: Path,
+        allow_network: bool,
+        env: dict[str, str] | None,
+        container_name: str | None = None,
+    ) -> list[str]:
         docker = shutil.which("docker")
         if docker is None:
             raise SandboxUnavailable("docker CLI is not installed")
@@ -299,12 +543,14 @@ class DockerSandbox(Sandbox):
             "-w",
             "/workspace",
         ]
+        if container_name is not None:
+            args.extend(["--name", container_name])
         if not allow_network:
             args.extend(["--network", "none"])
         for key, value in (env or {}).items():
             args.extend(["-e", f"{key}={value}"])
         args.extend(["--entrypoint", "/bin/sh", self.image, "-c", _as_shell_command(command)])
-        return _spawn_docker(args, timeout_s)
+        return args
 
 
 def _spawn_docker(args: list[str], timeout_s: int) -> dict[str, Any]:

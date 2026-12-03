@@ -22,9 +22,15 @@ data/
 .fulltest-home/
 .o3-web-home/
 ws-prov/
+ws-*/
+.*-home/
+.lofri-threads/
 *.db
 *.db-wal
 *.db-shm
+
+# Local agent/tooling state
+.qoder/
 
 # Local reference clones (read-only, never committed)
 .ref/

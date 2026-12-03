@@ -35,6 +35,7 @@ import {
   type Step,
   type ThreadDetail,
 } from "../api";
+import MarkdownText from "../components/MarkdownText.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -91,7 +92,9 @@ const terminal = computed(() =>
   ["COMPLETED", "FAILED", "CANCELLED"].includes(detail.value?.status ?? ""),
 );
 const canRun = computed(() => detail.value?.status === "PENDING");
-const canRecover = computed(() => detail.value?.status === "RUNNING");
+const canRecover = computed(
+  () => detail.value?.status === "RUNNING" && detail.value?.run?.state !== "running",
+);
 const canCancel = computed(() => !!detail.value && !terminal.value);
 const pendingApprovals = computed(
   () => detail.value?.approvals.filter((item) => item.status === "pending") ?? [],
@@ -219,14 +222,36 @@ async function recoverThread() {
 async function cancelThread() {
   busy.value = "cancel";
   try {
-    await api.cancel(threadId.value);
-    message.success("已取消");
-    scheduleReload(250);
+    const result = await api.cancel(threadId.value);
+    if (result.status === "CANCELLING") {
+      message.info("已请求取消，当前模型调用结束后生效");
+      pollCancel(0);
+    } else {
+      message.success("已取消");
+      scheduleReload(250);
+    }
   } catch (err) {
     message.error(err instanceof Error ? err.message : String(err));
   } finally {
     busy.value = "";
   }
+}
+
+function pollCancel(attempt: number) {
+  if (attempt >= 45) return;
+  window.setTimeout(async () => {
+    try {
+      const next = await api.thread(threadId.value);
+      detail.value = next;
+      if (["COMPLETED", "FAILED", "CANCELLED"].includes(next.status)) {
+        await load();
+        return;
+      }
+    } catch {
+      // keep polling: a transient fetch error should not strand the button
+    }
+    pollCancel(attempt + 1);
+  }, 2000);
 }
 
 async function decideApproval(approval: Approval, decision: "approve" | "reject") {
@@ -376,6 +401,9 @@ function pretty(value: unknown) {
       <NAlert v-if="detail?.run?.error" type="warning" title="运行错误" style="margin-bottom: 14px">
         {{ detail.run.error }}
       </NAlert>
+      <NAlert v-if="detail?.summary" type="success" title="结果摘要" style="margin-bottom: 14px">
+        <MarkdownText :text="detail.summary" />
+      </NAlert>
 
       <NCard v-if="reviewResult" size="small" title="评审结果" style="margin-bottom: 16px">
         <div style="display: flex; gap: 12px; align-items: flex-start; margin-bottom: 12px">
@@ -465,7 +493,7 @@ function pretty(value: unknown) {
         </div>
       </NCard>
 
-      <div v-if="detail" style="display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px">
+      <div v-if="detail" class="detail-grid">
         <NCard size="small" title="执行时间线">
           <div class="timeline-wrap">
             <NTimeline v-if="events.length">

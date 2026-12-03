@@ -18,14 +18,17 @@ def _json(value: Any) -> str:
 
 
 def create_main_session(
-    conn: sqlite3.Connection, *, now: str | None = None
+    conn: sqlite3.Connection,
+    *,
+    kind: str = "router",
+    now: str | None = None,
 ) -> str:
     session_id = new_id("ms")
     stamp = now or utcnow_iso()
     conn.execute(
         "INSERT INTO sa_main_sessions (id, status, created_at, last_active_at, metadata_json)"
-        " VALUES (?, 'idle', ?, ?, '{}')",
-        (session_id, stamp, stamp),
+        " VALUES (?, 'idle', ?, ?, ?)",
+        (session_id, stamp, stamp, _json({"kind": kind})),
     )
     return session_id
 
@@ -40,6 +43,25 @@ def latest_main_session(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM sa_main_sessions ORDER BY created_at DESC LIMIT 1"
     ).fetchone()
+
+
+def main_session_by_kind(conn: sqlite3.Connection, kind: str) -> sqlite3.Row | None:
+    row = conn.execute(
+        "SELECT * FROM sa_main_sessions WHERE json_extract(metadata_json, '$.kind') = ?"
+        " ORDER BY created_at DESC LIMIT 1",
+        (kind,),
+    ).fetchone()
+    if row is None and kind == "router":
+        return latest_main_session(conn)
+    return row
+
+
+def ensure_main_session(conn: sqlite3.Connection, *, kind: str) -> sqlite3.Row:
+    row = main_session_by_kind(conn, kind)
+    if row is None:
+        row = get_main_session(conn, create_main_session(conn, kind=kind))
+    assert row is not None
+    return row
 
 
 def touch_main_session(
@@ -81,12 +103,26 @@ def append_main_message(
 
 
 def list_main_messages(
-    conn: sqlite3.Connection, session_id: str, limit: int = 200
+    conn: sqlite3.Connection,
+    session_id: str,
+    limit: int = 200,
+    *,
+    latest: bool = False,
 ) -> list[sqlite3.Row]:
+    if latest:
+        return list(
+            conn.execute(
+                "SELECT id, session_id, role, content, payload_json, created_at FROM ("
+                "SELECT *, rowid AS message_order FROM sa_main_messages "
+                "WHERE session_id = ? ORDER BY created_at DESC, message_order DESC LIMIT ?"
+                ") ORDER BY created_at, message_order",
+                (session_id, limit),
+            ).fetchall()
+        )
     return list(
         conn.execute(
             "SELECT * FROM sa_main_messages WHERE session_id = ?"
-            " ORDER BY created_at LIMIT ?",
+            " ORDER BY created_at, rowid LIMIT ?",
             (session_id, limit),
         ).fetchall()
     )
@@ -308,6 +344,10 @@ def due_effects(
             (now, limit),
         ).fetchall()
     )
+
+
+def get_effect(conn: sqlite3.Connection, effect_id: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM sa_effects WHERE id = ?", (effect_id,)).fetchone()
 
 
 def mark_effect(

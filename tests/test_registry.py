@@ -9,7 +9,9 @@ from lofri.errors import ConfigError
 from lofri.llm.registry import (
     PROVIDERS,
     clear_preference,
+    find_model,
     get_provider,
+    model_price,
     provider_ids,
     resolve_config,
     save_preference,
@@ -115,6 +117,10 @@ def test_opencode_go_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert resolved.model_spec is not None
     assert resolved.model_spec.context_window == 1_000_000
     assert get_provider("opencode").id == "opencode-go"
+    free_model = find_model("opencode-go", "hungerg-free")
+    assert free_model is not None
+    assert free_model.free is True
+    assert model_price("hungerg-free", tmp_path / "home") == (0.0, 0.0)
 
 
 def test_opencode_go_uses_dsh_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

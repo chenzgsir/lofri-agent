@@ -1,5 +1,6 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -7,7 +8,9 @@ import pytest
 
 from lofri.llm.client import (
     AnthropicChatClient,
+    AzureOpenAIClient,
     LLMError,
+    LLMTransientError,
     OpenAIChatClient,
     ScriptedLLM,
     default_demo_script,
@@ -58,6 +61,172 @@ def test_openai_client_parses_tool_calls_and_usage() -> None:
     assert response.usage.total_tokens == 7
     assert response.finish_reason == "tool_calls"
     assert response.latency_ms >= 0
+
+
+def test_openai_client_disables_sdk_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def factory(**kwargs: Any) -> _FakeOpenAI:
+        captured.update(kwargs)
+        return _FakeOpenAI()
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=factory))
+    OpenAIChatClient(
+        base_url="https://llm.test/v1",
+        api_key="test-key",
+        model="mock-model",
+        timeout_s=17.0,
+    )
+
+    assert captured["max_retries"] == 0
+    assert captured["timeout"] == 17.0
+
+
+def test_azure_client_disables_sdk_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def factory(**kwargs: Any) -> _FakeOpenAI:
+        captured.update(kwargs)
+        return _FakeOpenAI()
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(AzureOpenAI=factory))
+    AzureOpenAIClient(
+        endpoint="https://azure.test",
+        api_key="test-key",
+        api_version="2024-10-21",
+        model="mock-model",
+    )
+
+    assert captured["max_retries"] == 0
+
+
+def test_anthropic_client_disables_sdk_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def factory(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return SimpleNamespace(messages=_FakeAnthropicMessages())
+
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=factory))
+    AnthropicChatClient(
+        base_url="https://api.anthropic.test",
+        api_key="test-key",
+        model="mock-model",
+        timeout_s=17.0,
+    )
+
+    assert captured["max_retries"] == 0
+    assert captured["timeout"] == 17.0
+
+
+def test_openai_client_keeps_outer_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    class APIConnectionError(Exception):
+        pass
+
+    requests = 0
+    delays: list[float] = []
+
+    def create(**kwargs: Any) -> Any:
+        nonlocal requests
+        requests += 1
+        if requests < 3:
+            raise APIConnectionError("temporary connection failure")
+        return _fake_completion()
+
+    monkeypatch.setattr("lofri.llm.client.time.sleep", delays.append)
+    client = OpenAIChatClient(
+        base_url="https://llm.test/v1",
+        api_key="test-key",
+        model="mock-model",
+        client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))),
+    )
+
+    response = client.chat([{"role": "user", "content": "retry"}], [])
+
+    assert requests == 3
+    assert delays == [2.0, 4.0]
+    assert response.usage.total_tokens == 7
+
+
+@pytest.mark.parametrize("adapter", ["openai", "anthropic"])
+@pytest.mark.parametrize(
+    ("error", "status_code"),
+    [
+        (type("APITimeoutError", (Exception,), {}), None),
+        (type("RateLimitError", (Exception,), {"status_code": 429}), 429),
+        (type("InternalServerError", (Exception,), {"status": 503}), 503),
+        (TimeoutError("timed out"), None),
+    ],
+)
+def test_adapters_preserve_transient_error_type(
+    adapter: str,
+    error: type[Exception] | Exception,
+    status_code: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = 0
+    delays: list[float] = []
+
+    def create(**kwargs: Any) -> Any:
+        del kwargs
+        nonlocal requests
+        requests += 1
+        raise error() if isinstance(error, type) else error
+
+    monkeypatch.setattr("lofri.llm.client.time.sleep", delays.append)
+    if adapter == "openai":
+        client = OpenAIChatClient(
+            base_url="https://llm.test/v1",
+            api_key="test-key",
+            model="mock-model",
+            client=SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+            ),
+        )
+    else:
+        client = AnthropicChatClient(
+            base_url="https://llm.test/v1",
+            api_key="test-key",
+            model="mock-model",
+            client=SimpleNamespace(messages=SimpleNamespace(create=create)),
+        )
+
+    with pytest.raises(LLMTransientError) as excinfo:
+        client.chat([{"role": "user", "content": "retry"}], [])
+
+    assert requests == 3
+    assert delays == [2.0, 4.0]
+    assert excinfo.value.status_code == status_code
+    cause_name = error.__name__ if isinstance(error, type) else type(error).__name__
+    assert excinfo.value.cause_type == cause_name
+    assert excinfo.value.attempts == 3
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 422])
+def test_openai_client_does_not_classify_client_errors_as_transient(
+    status_code: int,
+) -> None:
+    error_type = type("ClientError", (Exception,), {"status_code": status_code})
+    requests = 0
+
+    def create(**kwargs: Any) -> Any:
+        del kwargs
+        nonlocal requests
+        requests += 1
+        raise error_type("invalid request")
+
+    client = OpenAIChatClient(
+        base_url="https://llm.test/v1",
+        api_key="test-key",
+        model="mock-model",
+        client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))),
+    )
+
+    with pytest.raises(LLMError) as excinfo:
+        client.chat([{"role": "user", "content": "fail"}], [])
+
+    assert not isinstance(excinfo.value, LLMTransientError)
+    assert requests == 1
 
 
 def test_scripted_llm_advances_by_assistant_history() -> None:

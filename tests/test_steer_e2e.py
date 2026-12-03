@@ -4,13 +4,16 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from lofri.config import Settings
 from lofri.runner.supervisor import WorkerSupervisor
 from lofri.service.thread_service import ThreadService
 
 
+@pytest.mark.parametrize("persisted", [False, True])
 def test_steer_reaches_running_worker_thread(
-    db, service: ThreadService, tmp_path: Path
+    db, service: ThreadService, tmp_path: Path, persisted: bool
 ) -> None:
     service.ensure_project("steer-demo", tmp_path / "workspace")
     thread_id = service.create_thread(
@@ -49,15 +52,21 @@ def test_steer_reaches_running_worker_thread(
                 break
             time.sleep(0.02)
         assert started
-        supervisor.steer("please also update the docs")
+        if persisted:
+            service.append_message(
+                thread_id, role="user", content="please also update the docs"
+            )
+        supervisor.steer("please also update the docs", persisted=persisted)
         worker.join(timeout=20)
     finally:
         if worker.is_alive():
             supervisor.stop()
             worker.join(timeout=5)
     messages = service.list_messages(thread_id)
-    assert any(
-        message["role"] == "user"
-        and "please also update the docs" in (message["content"] or "")
+    steer_messages = [
+        message
         for message in messages
-    )
+        if message["role"] == "user"
+        and "please also update the docs" in (message["content"] or "")
+    ]
+    assert len(steer_messages) == 1

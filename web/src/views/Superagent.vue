@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
 import {
   NButton,
   NCard,
@@ -27,6 +28,7 @@ import {
   type SuperagentCandidate,
   type SuperagentEval,
   type SuperagentPolicy,
+  type Project,
   type SuperagentRouteDecision,
   type SuperagentRouterInfo,
   type SuperagentSource,
@@ -37,10 +39,12 @@ import {
 } from "../api";
 
 const message = useMessage();
+const router = useRouter();
 const tab = ref("overview");
 const loading = ref(false);
 const tickets = ref<SuperagentTicket[]>([]);
 const sources = ref<SuperagentSource[]>([]);
+const projects = ref<Project[]>([]);
 const threads = ref<SuperagentThread[]>([]);
 const evals = ref<SuperagentEval[]>([]);
 const attentions = ref<SuperagentAttention[]>([]);
@@ -53,9 +57,9 @@ const sourceSaving = ref(false);
 const sourceForm = ref({
   name: "",
   repo: "",
-  project: "demo",
+  project: "",
   worktreeRoot: "",
-  allowed: "alice",
+  allowed: "",
   unlistedInferred: true,
   priority: "0",
 });
@@ -223,15 +227,23 @@ async function loadRouter() {
 async function load() {
   loading.value = true;
   try {
-    const [ticketList, sourceList, attentionList, policyInfo, threadList, evalList] =
-      await Promise.all([
-        api.superagentTickets(),
-        api.superagentSources(),
-        api.superagentAttentions(),
-        api.superagentPolicy(),
-        api.superagentThreads(),
-        api.superagentEvals(),
-      ]);
+    const [
+      ticketList,
+      sourceList,
+      attentionList,
+      policyInfo,
+      threadList,
+      evalList,
+      projectList,
+    ] = await Promise.all([
+      api.superagentTickets(),
+      api.superagentSources(),
+      api.superagentAttentions(),
+      api.superagentPolicy(),
+      api.superagentThreads(),
+      api.superagentEvals(),
+      api.projects(),
+    ]);
     tickets.value = ticketList;
     sources.value = sourceList;
     attentions.value = attentionList;
@@ -240,6 +252,7 @@ async function load() {
     policyRules.value = JSON.stringify(policyInfo.rules || [], null, 2);
     threads.value = threadList;
     evals.value = evalList;
+    projects.value = projectList;
     const [router, candidateList, decisionList] = await Promise.all([
       api.superagentRouter(),
       api.superagentCandidates(),
@@ -326,6 +339,10 @@ async function answer(attention: SuperagentAttention) {
 async function createSource() {
   if (!sourceForm.value.name.trim() || !sourceForm.value.repo.trim()) {
     message.warning("请填写 source 名称与 repo");
+    return;
+  }
+  if (!sourceForm.value.project.trim()) {
+    message.warning("请选择 Executor project（先在“项目”页创建）");
     return;
   }
   sourceSaving.value = true;
@@ -434,12 +451,12 @@ function pretty(value: unknown) {
     </div>
 
     <NTabs v-model:value="tab" type="line">
-      <NTabPane name="overview" tab="Overview">
+      <NTabPane name="overview" tab="概览">
         <NGrid :cols="4" :x-gap="12" style="margin-bottom: 16px">
-          <NGridItem><NCard size="small"><NStatistic label="Open Tickets" :value="openTickets.length" /></NCard></NGridItem>
+          <NGridItem><NCard size="small"><NStatistic label="进行中的 Ticket" :value="openTickets.length" /></NCard></NGridItem>
           <NGridItem><NCard size="small"><NStatistic label="需要人" :value="personTickets.length" /></NCard></NGridItem>
-          <NGridItem><NCard size="small"><NStatistic label="Open Attention" :value="attentions.length" /></NCard></NGridItem>
-          <NGridItem><NCard size="small"><NStatistic label="Sources" :value="sources.length" /></NCard></NGridItem>
+          <NGridItem><NCard size="small"><NStatistic label="待处理问题" :value="attentions.length" /></NCard></NGridItem>
+          <NGridItem><NCard size="small"><NStatistic label="来源" :value="sources.length" /></NCard></NGridItem>
         </NGrid>
         <NCard size="small" title="需要你处理">
           <NEmpty v-if="!personTickets.length" description="当前没有需要人的 Ticket" />
@@ -457,7 +474,7 @@ function pretty(value: unknown) {
         </NCard>
       </NTabPane>
 
-      <NTabPane name="source" tab="Source">
+      <NTabPane name="source" tab="来源">
         <div style="display: flex; justify-content: flex-end; margin-bottom: 12px">
           <NButton type="primary" @click="showSource = true">新建 Source</NButton>
         </div>
@@ -468,17 +485,21 @@ function pretty(value: unknown) {
               <div>
                 <b>{{ source.name }}</b>
                 <div class="mono" style="opacity: .6">{{ source.kind }} · {{ source.id }}</div>
-                <div style="font-size: 12px; opacity: .7; margin-top: 4px">
-                  allowlist: {{ (source.allowed || []).join(", ") || "—" }}
+                <div style="font-size: 12px; opacity: .8; margin-top: 4px; line-height: 1.9">
+                  <span>repo: <b>{{ source.config?.repo || "—" }}</b></span>
+                  <span style="margin-left: 12px">项目: <b>{{ source.config?.project || "—" }}</b></span>
+                  <span style="margin-left: 12px">worktree: <b>{{ source.config?.worktree_root || "默认" }}</b></span>
+                  <span style="margin-left: 12px">优先级: <b>{{ source.config?.candidate_priority ?? 0 }}</b></span>
+                  <span style="margin-left: 12px">dry-run: <b>{{ source.config?.channel_dry_run ? "是" : "否" }}</b></span>
+                  <span style="margin-left: 12px">allowlist: <b>{{ (source.allowed || []).join(", ") || "不自动受理" }}</b></span>
                 </div>
               </div>
-              <pre class="payload" style="max-width: 50%; margin: 0">{{ pretty(source.config) }}</pre>
             </div>
           </NListItem>
         </NList>
       </NTabPane>
 
-      <NTabPane name="trigger" tab="Trigger">
+      <NTabPane name="trigger" tab="触发">
         <div style="display: grid; grid-template-columns: 320px 1fr; gap: 16px">
           <NCard size="small" title="Threads">
             <NList bordered>
@@ -509,7 +530,7 @@ function pretty(value: unknown) {
         </div>
       </NTabPane>
 
-      <NTabPane name="router" tab="Router">
+      <NTabPane name="router" tab="路由">
         <NSpace style="margin-bottom: 12px">
           <NButton type="primary" :loading="routerBusy" @click="runRouter">
             运行 Main Session
@@ -538,7 +559,7 @@ function pretty(value: unknown) {
           <NDataTable
             :columns="[
               { title: 'Candidate', key: 'id' },
-              { title: 'State', key: 'state', width: 100 },
+              { title: '状态', key: 'state', width: 100 },
               { title: 'Priority', key: 'priority', width: 90 },
               { title: 'Effective', key: 'effective_priority', width: 100 },
               { title: 'Strength', key: 'strength', width: 100 },
@@ -570,18 +591,51 @@ function pretty(value: unknown) {
         <NDataTable :columns="evalColumns" :data="evals" size="small" :pagination="{ pageSize: 20 }" />
       </NTabPane>
 
-      <NTabPane name="execution" tab="Execution">
+      <NTabPane name="execution" tab="执行">
         <NCard size="small" title="Tickets">
           <NDataTable :columns="ticketColumns" :data="tickets" size="small" :pagination="{ pageSize: 20 }" />
         </NCard>
-        <NCard v-if="selectedTicket" size="small" title="Ticket 详情" style="margin-top: 16px">
-          <pre class="payload" style="max-height: 260px; overflow: auto">{{ pretty(selectedTicket.ticket) }}</pre>
+        <NCard v-if="selectedTicket" size="small" style="margin-top: 16px">
+          <template #header>
+            <NSpace align="center">
+              <span>{{ selectedTicket.ticket.title }}</span>
+              <NTag size="small" :type="selectedTicket.ticket.state === 'open' ? 'info' : 'default'">
+                {{ selectedTicket.ticket.state }}
+              </NTag>
+              <NTag size="small" type="warning">{{ selectedTicket.ticket.stage }}</NTag>
+            </NSpace>
+          </template>
+          <div style="font-size: 12px; opacity: .75; line-height: 1.9">
+            <div>ID: <span class="mono">{{ selectedTicket.ticket.id }}</span></div>
+            <div>
+              创建 {{ new Date(selectedTicket.ticket.created_at).toLocaleString() }}
+              <span v-if="selectedTicket.ticket.ended_at">
+                · 结束 {{ new Date(selectedTicket.ticket.ended_at).toLocaleString() }}
+              </span>
+              <span v-if="selectedTicket.ticket.outcome"> · 结果 {{ selectedTicket.ticket.outcome }}</span>
+            </div>
+          </div>
           <div class="stat-label" style="margin-top: 12px">Assignments</div>
           <NDataTable
             :columns="[
               { title: 'Assignment', key: 'id' },
-              { title: 'State', key: 'state', width: 100 },
-              { title: 'Executor Thread', key: 'executor_thread_id' },
+              { title: '状态', key: 'state', width: 100 },
+              {
+                title: 'Executor Thread',
+                key: 'executor_thread_id',
+                render: (row: { executor_thread_id?: string | null }) =>
+                  row.executor_thread_id
+                    ? h(
+                        NButton,
+                        {
+                          text: true,
+                          type: 'primary',
+                          onClick: () => router.push(`/threads/${row.executor_thread_id}`),
+                        },
+                        { default: () => row.executor_thread_id },
+                      )
+                    : '—',
+              },
               {
                 title: '操作',
                 key: 'actions',
@@ -618,7 +672,7 @@ function pretty(value: unknown) {
         </NCard>
       </NTabPane>
 
-      <NTabPane name="settings" tab="Settings">
+      <NTabPane name="settings" tab="设置">
         <NCard size="small" title="Policy">
           <NSpace align="center" style="margin-bottom: 12px">
             <NSelect
@@ -635,9 +689,11 @@ function pretty(value: unknown) {
             </NButton>
             <span style="opacity: .6">当前 v{{ policy?.version }}</span>
           </NSpace>
-          <div class="stat-label">rules（JSON 数组，每项含 id/keywords）</div>
+          <div class="stat-label">路由规则（高级）：JSON 数组，每项含 id/keywords</div>
           <NInput v-model:value="policyRules" type="textarea" :rows="10" class="mono" />
-          <pre class="payload" style="margin-top: 12px; max-height: 180px; overflow: auto">{{ pretty(policy) }}</pre>
+          <div style="margin-top: 10px; font-size: 12px; opacity: .7">
+            模式 {{ policy?.mode }} · v{{ policy?.version }} · {{ (policy?.rules || []).length }} 条规则
+          </div>
         </NCard>
         <NCard size="small" title="Sources" style="margin-top: 16px">
           <NDataTable
@@ -664,16 +720,21 @@ function pretty(value: unknown) {
           <NInput v-model:value="sourceForm.repo" placeholder="owner/repo" />
         </NFormItem>
         <NFormItem label="Executor project">
-          <NInput v-model:value="sourceForm.project" placeholder="demo" />
+          <NSelect
+            v-model:value="sourceForm.project"
+            :options="projects.map((p) => ({ label: p.name, value: p.name }))"
+            placeholder="选择任务要执行的项目"
+            clearable
+          />
         </NFormItem>
         <NFormItem label="Worktree root（可选）">
-          <NInput v-model:value="sourceForm.worktreeRoot" placeholder="E:\\work\\trees" />
+          <NInput v-model:value="sourceForm.worktreeRoot" placeholder="例如 E:/work/trees（可留空）" />
         </NFormItem>
         <NFormItem label="Candidate priority（0–100）">
           <NInput v-model:value="sourceForm.priority" placeholder="0" />
         </NFormItem>
         <NFormItem label="Allowlist（逗号分隔）">
-          <NInput v-model:value="sourceForm.allowed" placeholder="alice, bob" />
+          <NInput v-model:value="sourceForm.allowed" placeholder="alice, bob（留空 = 不自动受理）" />
         </NFormItem>
         <NFormItem label="未列出的用户按 inferred 候选处理">
           <NSelect

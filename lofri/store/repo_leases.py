@@ -51,6 +51,21 @@ def try_acquire(
     return True
 
 
+def owned(
+    conn: sqlite3.Connection,
+    *,
+    resource: str,
+    owner: str,
+    now: str | None = None,
+) -> bool:
+    lease = get_lease(conn, resource)
+    return bool(
+        lease is not None
+        and lease["owner_epoch"] == owner
+        and lease["expires_at"] > (now or utcnow_iso())
+    )
+
+
 def heartbeat(
     conn: sqlite3.Connection,
     *,

@@ -12,9 +12,12 @@ from pathlib import Path
 from lofri.config import Settings
 from lofri.errors import ConflictError, LofriError, NotFoundError
 from lofri.llm.client import LLMClient, build_llm
+from lofri.llm.registry import resolve_config
+from lofri.llm.routing import route_continuous_settings
 from lofri.runner.supervisor import WorkerSupervisor
 from lofri.server.schemas import RunRequest
 from lofri.service.capabilities import prepare_run
+from lofri.service.iteration import IterationService
 from lofri.service.thread_service import ThreadService
 from lofri.service.workspace_audit import audit_workspace
 from lofri.timeutil import utcnow_iso
@@ -48,6 +51,7 @@ class RunManager:
         self.service = service
         self.settings = settings
         self.llm_factory = llm_factory
+        self.iteration = IterationService(service.db, service)
         self._lock = threading.Lock()
         self._runs: dict[str, RunRecord] = {}
         self._supervisors: dict[str, WorkerSupervisor] = {}
@@ -68,7 +72,7 @@ class RunManager:
                 if record.state == "running"
             ]
 
-    def steer(self, thread_id: str, content: str) -> bool:
+    def steer(self, thread_id: str, content: str, *, persisted: bool = False) -> bool:
         """Inject a message into a running Executor; False when it is not live."""
         if not content:
             return False
@@ -77,9 +81,18 @@ class RunManager:
         if supervisor is None:
             return False
         try:
-            supervisor.steer(content)
+            supervisor.steer(content, persisted=persisted)
         except LofriError:
             return False
+        return True
+
+    def cancel(self, thread_id: str) -> bool:
+        """Signal a live supervisor; False when this process is not driving it."""
+        with self._lock:
+            supervisor = self._supervisors.get(thread_id)
+        if supervisor is None:
+            return False
+        supervisor.cancel()
         return True
 
     def start(self, thread_id: str, request: RunRequest) -> RunRecord:
@@ -108,14 +121,27 @@ class RunManager:
                 updates["llm_model"] = request.model
             if updates:
                 settings = settings.model_copy(update=updates)
+            settings = route_continuous_settings(
+                settings,
+                continuous=request.mode == "agent"
+                and self.iteration.is_continuous(thread_id),
+                explicit_model=bool(request.model),
+            )
             llm = None
             if request.mode == "agent":
                 llm = self.llm_factory(settings)
+            try:
+                resolved = resolve_config(settings, require_key=False)
+                provider = resolved.provider
+                model: str | None = resolved.model
+            except LofriError:
+                provider = settings.llm_provider
+                model = settings.llm_model
             record = RunRecord(
                 thread_id=thread_id,
                 started_at=utcnow_iso(),
-                provider=settings.llm_provider,
-                model=settings.llm_model,
+                provider=provider,
+                model=model,
                 mode=request.mode,
                 max_steps=effective_steps,
                 provider_override=request.provider,
@@ -125,7 +151,7 @@ class RunManager:
 
         thread_obj = threading.Thread(
             target=self._execute,
-            args=(record, request, llm),
+            args=(record, request, llm, settings),
             daemon=True,
             name=f"lofri-run-{thread_id}",
         )
@@ -133,7 +159,13 @@ class RunManager:
         thread_obj.start()
         return record
 
-    def _execute(self, record: RunRecord, request: RunRequest, llm: LLMClient | None) -> None:
+    def _execute(
+        self,
+        record: RunRecord,
+        request: RunRequest,
+        llm: LLMClient | None,
+        settings: Settings,
+    ) -> None:
         try:
             supervisor = WorkerSupervisor(
                 self.service,
@@ -145,7 +177,7 @@ class RunManager:
                 timeout_s=max(self.settings.worker_timeout_s, 180.0),
                 lease_ttl_s=self.settings.lease_ttl_s,
                 llm=llm,
-                settings=self.settings,
+                settings=settings,
             )
             with self._lock:
                 self._supervisors[record.thread_id] = supervisor

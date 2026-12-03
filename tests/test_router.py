@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from lofri.service.thread_service import ThreadService
+from lofri.store import repo_router
 from lofri.store.db import Database
 from lofri.superagent import SuperagentService
 from lofri.superagent.effects import EffectRunner
@@ -40,6 +42,29 @@ def test_main_session_is_persistent(router: RouterEngine) -> None:
     assert first["id"] == second["id"]
     detail = router.main_session()
     assert detail["messages"][0]["role"] == "system"
+
+
+def test_main_messages_read_latest_window_in_insertion_order(router: RouterEngine) -> None:
+    with router.db.transaction() as conn:
+        session_id = repo_router.create_main_session(conn)
+        for index in range(205):
+            repo_router.append_main_message(
+                conn,
+                session_id=session_id,
+                role="user",
+                content=f"message-{index}",
+                now="2026-01-01T00:00:00.000Z",
+            )
+    latest = repo_router.list_main_messages(
+        router.db.conn, session_id, limit=200, latest=True
+    )
+    assert [row["content"] for row in latest] == [
+        f"message-{index}" for index in range(5, 205)
+    ]
+    earliest = repo_router.list_main_messages(router.db.conn, session_id, limit=5)
+    assert [row["content"] for row in earliest] == [
+        f"message-{index}" for index in range(5)
+    ]
 
 
 def test_candidate_queue_delivery_and_accept(
@@ -248,6 +273,62 @@ def test_effect_runner_delivers_input(
     runner.run_due()
     assert delivered
     assert router.list_inputs(ticket_id)[-1]["delivered_at"]
+
+
+def test_delivery_and_idle_resume_launch_are_atomic(
+    router: RouterEngine,
+    service: ThreadService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _thread_id, first_trigger = _trigger(router, service, tmp_path)
+    ticket_id = router.service.evaluate(first_trigger)["ticket_id"]
+    assignment = router.service.assign_ticket(ticket_id, project_name="demo")
+    created = router.create_input(
+        ticket_id, trigger_id=first_trigger, payload={"note": "wake the executor"}
+    )
+    input_id = str(created["id"])
+    launched: list[str] = []
+    runner = EffectRunner(
+        router.db,
+        router,
+        launch=lambda executor_id: launched.append(executor_id),
+        deliver=lambda _ticket, _input: assignment["executor_thread_id"],
+    )
+    original_enqueue = repo_router.enqueue_effect
+
+    def fail_resume_enqueue(*args: Any, **kwargs: Any) -> str:
+        if kwargs.get("kind") == "launch" and str(kwargs.get("key", "")).startswith(
+            "resume:"
+        ):
+            raise RuntimeError("crash before resume launch commit")
+        return original_enqueue(*args, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(repo_router, "enqueue_effect", fail_resume_enqueue)
+        results = runner.run_due()
+    assert any(item["kind"] == "delivery" and not item["ok"] for item in results)
+    attached = next(item for item in router.list_inputs(ticket_id) if item["id"] == input_id)
+    assert attached["delivered_at"] is None
+    assert router.list_effects(kind="launch", state="pending") == []
+    launched.clear()
+
+    runner.run_due(now="2099-01-01T00:00:00.000Z")
+    attached = next(item for item in router.list_inputs(ticket_id) if item["id"] == input_id)
+    assert attached["delivered_at"]
+    pending = [
+        item
+        for item in router.list_effects(kind="launch", state="pending")
+        if item["key"] == f"resume:{input_id}"
+    ]
+    assert len(pending) == 1
+    assert pending[0]["key"] == f"resume:{input_id}"
+    assert pending[0]["payload"]["executor_thread_id"] == assignment[
+        "executor_thread_id"
+    ]
+
+    runner.run_due(now="2099-01-01T00:00:00.000Z")
+    assert launched == [assignment["executor_thread_id"]]
 
 
 def test_effect_runner_relays_report_to_main_session(

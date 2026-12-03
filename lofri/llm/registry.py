@@ -31,6 +31,7 @@ class ModelSpec:
     note: str = ""
     input_usd_per_mtok: float | None = None
     output_usd_per_mtok: float | None = None
+    free: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,7 @@ def _m(
     note: str = "",
     in_usd: float | None = None,
     out_usd: float | None = None,
+    free: bool = False,
 ) -> ModelSpec:
     return ModelSpec(
         id=model_id,
@@ -70,6 +72,7 @@ def _m(
         note=note,
         input_usd_per_mtok=in_usd,
         output_usd_per_mtok=out_usd,
+        free=free,
     )
 
 
@@ -262,6 +265,13 @@ PROVIDERS: dict[str, ProviderSpec] = {
             _m("deepseek-v4-flash", ctx=1_000_000, out=384_000),
             _m("qwen3.8-flash", ctx=1_000_000, out=131_072, vision=True),
             _m("glm-5.3", ctx=1_000_000, out=131_072),
+            _m(
+                "hungerg-free",
+                in_usd=0.0,
+                out_usd=0.0,
+                free=True,
+                note="OpenCode Go zero-price model for continuous tasks",
+            ),
         ),
         requires_session_header=True,
         dsh_credentials=True,

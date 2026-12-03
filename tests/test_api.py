@@ -5,6 +5,7 @@ import hmac
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,7 +15,7 @@ from lofri.config import Settings
 from lofri.llm.client import ScriptedLLM, default_demo_script
 from lofri.server.app import create_app
 from lofri.service.thread_service import ThreadService
-from lofri.store import Database, apply_migrations
+from lofri.store import Database, apply_migrations, repo_approvals
 from lofri.tools.runtime import execute_tool
 
 
@@ -57,6 +58,75 @@ def _create_thread(client: TestClient) -> str:
     return response.json()["id"]
 
 
+def test_thread_detail_hides_legacy_pending_approval(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    thread_id = _create_thread(client)
+
+    with service.db.transaction() as conn:
+        repo_approvals.create_approval(
+            conn,
+            thread_id=thread_id,
+            tool_call_id=None,
+            request={"tool": "shell_exec"},
+        )
+
+    detail = client.get(f"/api/v1/threads/{thread_id}").json()
+    assert detail["status"] == "PENDING"
+    assert detail["approvals"] == []
+
+
+def test_recover_rejects_a_live_run(
+    api: tuple[TestClient, Settings, ThreadService],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    thread_id = _create_thread(client)
+    run_manager = client.app.state.run_manager
+    monkeypatch.setattr(
+        run_manager,
+        "get",
+        lambda target: SimpleNamespace(state="running") if target == thread_id else None,
+    )
+
+    response = client.post(f"/api/v1/threads/{thread_id}/recover")
+    assert response.status_code == 409
+    assert "cancel it instead" in response.json()["detail"]
+
+
+def test_semantic_watchdog_session_and_question_api(
+    api: tuple[TestClient, Settings, ThreadService],
+) -> None:
+    client, _settings, _service = api
+    report = client.get("/api/v1/superagent/watchdog")
+    assert report.status_code == 200, report.text
+    assert report.json()["semantic"] == {"status": "idle"}
+
+    run = client.post("/api/v1/superagent/watchdog/run")
+    assert run.status_code == 200, run.text
+    assert run.json()["semantic"]["classification"] == "needs_human"
+
+    asked = client.post(
+        "/api/v1/superagent/watchdog/ask",
+        json={"question": "Why is no work currently stuck?"},
+    )
+    assert asked.status_code == 200, asked.text
+    session = client.get("/api/v1/superagent/watchdog/session")
+    assert session.status_code == 200, session.text
+    detail = session.json()
+    assert detail["kind"] == "watchdog"
+    assert any(
+        item["payload"].get("kind") == "watchdog_question"
+        and "Why is no work" in str(item["content"])
+        for item in detail["messages"]
+    )
+    invalid = client.post("/api/v1/superagent/watchdog/ask", json={"question": ""})
+    assert invalid.status_code == 422
+
 def test_health_and_static(api: tuple[TestClient, Settings, ThreadService]) -> None:
     client, _settings, _service = api
     health = client.get("/api/v1/health")
@@ -78,6 +148,8 @@ def test_projects_threads_and_llm(
     thread_id = _create_thread(client)
     threads = client.get("/api/v1/threads").json()
     assert [item["id"] for item in threads] == [thread_id]
+    assert threads[0]["error"] is None
+    assert threads[0]["used_usd"] == 0.0
 
     detail = client.get(f"/api/v1/threads/{thread_id}").json()
     assert detail["status"] == "PENDING"
@@ -91,6 +163,12 @@ def test_projects_threads_and_llm(
     assert any(item["id"] == "deepseek" for item in providers)
     models = client.get("/api/v1/llm/models", params={"provider": "deepseek"}).json()
     assert any(item["id"] == "deepseek-chat" for item in models)
+    opencode_models = client.get(
+        "/api/v1/llm/models", params={"provider": "opencode-go"}
+    ).json()
+    if opencode_models:
+        assert all(isinstance(item["free"], bool) for item in opencode_models)
+        assert any(item["free"] for item in opencode_models)
 
 
 def test_run_thread_and_observe_result(
@@ -617,6 +695,157 @@ def test_superagent_executor_run_reports_ready(
     assert ticket["outcome"] == "completed"
     detail = superagent.ticket_detail(ticket_id)
     assert detail["reports"][-1]["kind"] == "ready"
+
+
+def test_attention_answer_wakes_idle_executor_through_effects(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    from lofri.store import repo_router
+    from lofri.superagent import SuperagentService
+    from lofri.superagent.router import RouterEngine
+
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    superagent = SuperagentService(service.db, service)
+    source_id = superagent.create_source(
+        "github", "owner/wake", {"repo": "owner/wake", "project": "demo"}
+    )
+    policy = superagent.create_policy("observe", [])
+    superagent.set_source_policy(source_id, policy, allowed=["alice"])
+    thread_id = superagent.create_thread(source_id, "owner/wake#1", "Wake ticket")
+    trigger_id = superagent.ingest_trigger(
+        thread_id,
+        external_id="wake-1",
+        kind="issues",
+        actor="alice",
+        payload={"title": "Wake ticket", "body": "Resume after the answer"},
+    )["trigger_id"]
+    ticket_id = superagent.evaluate(trigger_id)["ticket_id"]
+    assignment = superagent.assign_ticket(ticket_id, project_name="demo")
+    executor_thread_id = str(assignment["executor_thread_id"])
+    owner = "idle-executor-test"
+    assert service.claim(executor_thread_id, owner, ttl_s=30.0)
+    service.suspend(executor_thread_id, "idle for test", owner=owner)
+    superagent.report(
+        assignment["assignment_id"],
+        kind="blocked",
+        summary="need a decision",
+        question="Which option?",
+    )
+    attention_id = superagent.list_attentions()[0]["id"]
+
+    router = RouterEngine(service.db, superagent)
+    with service.db.transaction() as conn:
+        for effect in repo_router.list_effects(conn, kind="launch"):
+            repo_router.mark_effect(conn, str(effect["id"]), state="done")
+
+    answered = client.post(
+        f"/api/v1/superagent/attentions/{attention_id}/answer",
+        json={"answer": "Option B", "actor": "alice"},
+    )
+    assert answered.status_code == 200, answered.text
+
+    first_pass = client.post("/api/v1/superagent/passes")
+    assert first_pass.status_code == 200, first_pass.text
+    assert service.get_thread(executor_thread_id)["status"] == "SUSPENDED"
+    assert router.list_inputs(ticket_id)[-1]["delivered_at"]
+    assert client.app.state.run_manager.get(executor_thread_id) is None
+
+    second_pass = client.post("/api/v1/superagent/passes")
+    assert second_pass.status_code == 200, second_pass.text
+    deadline = time.monotonic() + 20
+    detail: dict = {}
+    while time.monotonic() < deadline:
+        detail = client.get(f"/api/v1/threads/{executor_thread_id}").json()
+        if (
+            detail["status"] == "COMPLETED"
+            and detail["run"]["state"] != "running"
+            and superagent.get_ticket(ticket_id)["state"] == "ended"
+        ):
+            break
+        time.sleep(0.05)
+    assert detail["status"] == "COMPLETED", detail
+    assert any(
+        "Answer to your question (Which option?): Option B" in message["content"]
+        for message in detail["messages"]
+    )
+    reports = superagent.ticket_detail(ticket_id)["reports"]
+    assert [report["kind"] for report in reports] == ["blocked", "ready"]
+    assert superagent.get_ticket(ticket_id)["state"] == "ended"
+
+
+def test_context_only_input_does_not_resume_ended_ticket(
+    api: tuple[TestClient, Settings, ThreadService], tmp_path: Path
+) -> None:
+    from lofri.store import repo_router, repo_superagent
+    from lofri.superagent import SuperagentService
+    from lofri.superagent.router import RouterEngine
+
+    client, _settings, service = api
+    _create_project(client, tmp_path)
+    superagent = SuperagentService(service.db, service)
+    source_id = superagent.create_source(
+        "github", "owner/context", {"repo": "owner/context", "project": "demo"}
+    )
+    policy = superagent.create_policy("observe", [])
+    superagent.set_source_policy(source_id, policy, allowed=["alice"])
+    thread_id = superagent.create_thread(source_id, "owner/context#1", "Context ticket")
+    trigger_id = superagent.ingest_trigger(
+        thread_id,
+        external_id="context-1",
+        kind="issues",
+        actor="alice",
+        payload={"title": "Context ticket", "body": "Finish the original work"},
+    )["trigger_id"]
+    ticket_id = superagent.evaluate(trigger_id)["ticket_id"]
+    assignment = superagent.assign_ticket(ticket_id, project_name="demo")
+    executor_thread_id = str(assignment["executor_thread_id"])
+    owner = "context-only-test"
+    assert service.claim(executor_thread_id, owner, ttl_s=30.0)
+    service.suspend(executor_thread_id, "idle for test", owner=owner)
+    superagent.report(assignment["assignment_id"], kind="ready", summary="done")
+    assert superagent.get_ticket(ticket_id)["state"] == "ended"
+
+    context_thread_id = superagent.create_thread(
+        source_id, "owner/context#2", "Related context"
+    )
+    with service.db.transaction() as conn:
+        repo_superagent.create_subscription(
+            conn, ticket_id=ticket_id, thread_id=context_thread_id, context_only=True
+        )
+    superagent.ingest_trigger(
+        context_thread_id,
+        external_id="context-2",
+        kind="issue_comment",
+        actor="alice",
+        payload={"title": "Related", "body": "Background context only"},
+    )
+    router = RouterEngine(service.db, superagent)
+    inputs = router.list_inputs(ticket_id)
+    assert len(inputs) == 1
+    assert inputs[0]["kind"] == "context"
+    assert superagent.get_ticket(ticket_id)["state"] == "ended"
+    assert superagent.ticket_detail(ticket_id)["assignments"][0]["state"] == "ended"
+
+    with service.db.transaction() as conn:
+        for effect in repo_router.list_effects(conn, kind="launch"):
+            repo_router.mark_effect(conn, str(effect["id"]), state="done")
+    passed = client.post("/api/v1/superagent/passes")
+    assert passed.status_code == 200, passed.text
+
+    assert router.list_inputs(ticket_id)[0]["delivered_at"]
+    assert superagent.get_ticket(ticket_id)["state"] == "ended"
+    assert superagent.ticket_detail(ticket_id)["assignments"][0]["state"] == "ended"
+    assert service.get_thread(executor_thread_id)["status"] == "SUSPENDED"
+    assert client.app.state.run_manager.get(executor_thread_id) is None
+    assert not any(
+        item["kind"] == "launch" and item["state"] == "pending"
+        for item in router.list_effects()
+    )
+    assert any(
+        "Background context only" in str(message.get("content") or "")
+        for message in service.list_messages(executor_thread_id)
+    )
 
 
 def test_router_api(

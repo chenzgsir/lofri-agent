@@ -32,6 +32,21 @@ class ReportKind(StrEnum):
     DROPPED = "dropped"
 
 
+class GoalState(StrEnum):
+    ACTIVE = "active"
+    PAUSED = "paused"
+    COMPLETED = "completed"
+
+
+class GoalItemState(StrEnum):
+    PLANNED = "planned"
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    BLOCKED = "blocked"
+    SKIPPED = "skipped"
+
+
 class TicketStage(StrEnum):
     WORKING_QUEUED = "working/queued"
     WORKING = "working"
@@ -56,6 +71,27 @@ _ASSIGNMENT_TRANSITIONS: dict[tuple[AssignmentState, str], AssignmentState] = {
     (AssignmentState.PENDING, "cancel"): AssignmentState.ENDED,
     (AssignmentState.RUNNING, "end"): AssignmentState.ENDED,
     (AssignmentState.RUNNING, "fail"): AssignmentState.ENDED,
+    (AssignmentState.ENDED, "resume"): AssignmentState.RUNNING,
+}
+
+_GOAL_TRANSITIONS: dict[tuple[GoalState, str], GoalState] = {
+    (GoalState.ACTIVE, "pause"): GoalState.PAUSED,
+    (GoalState.ACTIVE, "complete"): GoalState.COMPLETED,
+    (GoalState.PAUSED, "resume"): GoalState.ACTIVE,
+    (GoalState.PAUSED, "complete"): GoalState.COMPLETED,
+}
+
+_GOAL_ITEM_TRANSITIONS: dict[tuple[GoalItemState, str], GoalItemState] = {
+    (GoalItemState.PLANNED, "queue"): GoalItemState.QUEUED,
+    (GoalItemState.PLANNED, "block"): GoalItemState.BLOCKED,
+    (GoalItemState.PLANNED, "skip"): GoalItemState.SKIPPED,
+    (GoalItemState.QUEUED, "launch"): GoalItemState.RUNNING,
+    (GoalItemState.QUEUED, "block"): GoalItemState.BLOCKED,
+    (GoalItemState.QUEUED, "skip"): GoalItemState.SKIPPED,
+    (GoalItemState.RUNNING, "done"): GoalItemState.DONE,
+    (GoalItemState.RUNNING, "block"): GoalItemState.BLOCKED,
+    (GoalItemState.BLOCKED, "done"): GoalItemState.DONE,
+    (GoalItemState.BLOCKED, "requeue"): GoalItemState.QUEUED,
 }
 
 
@@ -73,6 +109,24 @@ def assignment_transition(
     key = (AssignmentState(current), trigger)
     try:
         return _ASSIGNMENT_TRANSITIONS[key]
+    except KeyError as exc:
+        raise IllegalTransition(str(current), trigger) from exc
+
+
+def goal_transition(current: GoalState | str, trigger: str) -> GoalState:
+    key = (GoalState(current), trigger)
+    try:
+        return _GOAL_TRANSITIONS[key]
+    except KeyError as exc:
+        raise IllegalTransition(str(current), trigger) from exc
+
+
+def goal_item_transition(
+    current: GoalItemState | str, trigger: str
+) -> GoalItemState:
+    key = (GoalItemState(current), trigger)
+    try:
+        return _GOAL_ITEM_TRANSITIONS[key]
     except KeyError as exc:
         raise IllegalTransition(str(current), trigger) from exc
 

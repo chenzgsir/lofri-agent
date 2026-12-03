@@ -8,6 +8,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import typer
 
@@ -22,7 +23,7 @@ from lofri.errors import (
     WorkerTimeout,
 )
 from lofri.llm.client import ScriptedLLM, build_llm, default_demo_script
-from lofri.llm.discovery import fetch_models, load_cached, save_cache
+from lofri.llm.discovery import ModelCatalog, discover_catalog
 from lofri.llm.registry import (
     PROVIDERS,
     find_model,
@@ -36,6 +37,7 @@ from lofri.llm.registry import (
     save_preference,
     save_price,
 )
+from lofri.llm.routing import route_continuous_settings
 from lofri.runner.fake import FakeRunner
 from lofri.runner.supervisor import DEFAULT_MAX_STEPS, WorkerSupervisor
 from lofri.service.capabilities import preflight_task, prepare_run
@@ -61,6 +63,8 @@ audit_app = typer.Typer(help="Audit / evidence export.")
 app.add_typer(audit_app, name="audit")
 llm_app = typer.Typer(help="LLM configuration and connectivity.")
 app.add_typer(llm_app, name="llm")
+iterate_app = typer.Typer(help="Bounded continuous iteration for a Thread.")
+app.add_typer(iterate_app, name="iterate")
 
 
 def _version_callback(value: bool) -> None:
@@ -97,6 +101,107 @@ def _service() -> Iterator[ThreadService]:
         yield service
     finally:
         service.db.close()
+
+
+def _iteration_service(service: ThreadService) -> Any:
+    from lofri.service.iteration import IterationService
+
+    return IterationService(service.db, service)
+
+
+@iterate_app.command("enable")
+def iterate_enable(
+    thread_id: str,
+    max_iterations: int = typer.Option(
+        5, "--max-iterations", min=0, help="Maximum continuations; 0 means unlimited."
+    ),
+    statuses: str = typer.Option(
+        "SUSPENDED,COMPLETED,WAITING_APPROVAL", "--statuses", help="Comma-separated stop states."
+    ),
+    budget_increment_tokens: int = typer.Option(50_000, "--budget-increment-tokens", min=0),
+    budget_increment_usd: float = typer.Option(0.0, "--budget-increment-usd", min=0.0),
+    max_steps_increment: int = typer.Option(50, "--max-steps-increment", min=0),
+    max_cumulative_tokens: int = typer.Option(0, "--max-cumulative-tokens", min=0),
+    max_cumulative_usd: float = typer.Option(0.0, "--max-cumulative-usd", min=0.0),
+    convergence_markers: str = typer.Option(
+        "", "--convergence-markers", help="Comma-separated markers found in summary/messages."
+    ),
+    max_consecutive_failures: int = typer.Option(2, "--max-consecutive-failures", min=1),
+    reset: bool = typer.Option(False, "--reset", help="Reset counters on re-enable."),
+) -> None:
+    """Enable continuous iteration on an existing Thread."""
+    with _service() as service:
+        rule = _iteration_service(service).enable(
+            thread_id,
+            max_iterations=max_iterations,
+            statuses=statuses,
+            budget_increment_tokens=budget_increment_tokens,
+            budget_increment_usd=budget_increment_usd,
+            max_steps_increment=max_steps_increment,
+            max_cumulative_tokens=max_cumulative_tokens,
+            max_cumulative_usd=max_cumulative_usd,
+            convergence_markers=convergence_markers,
+            max_consecutive_failures=max_consecutive_failures,
+            reset=reset,
+        )
+        typer.echo(json.dumps(rule, ensure_ascii=False, sort_keys=True))
+
+
+@iterate_app.command("status")
+def iterate_status(thread_id: str) -> None:
+    with _service() as service:
+        rule = _iteration_service(service).status(thread_id)
+        typer.echo(json.dumps(rule, ensure_ascii=False, sort_keys=True))
+
+
+@iterate_app.command("list")
+def iterate_list(limit: int = typer.Option(100, "--limit", min=1)) -> None:
+    with _service() as service:
+        rules = _iteration_service(service).list_rules(limit=limit)
+        typer.echo(json.dumps(rules, ensure_ascii=False, sort_keys=True))
+
+
+@iterate_app.command("pause")
+def iterate_pause(thread_id: str) -> None:
+    with _service() as service:
+        typer.echo(json.dumps(_iteration_service(service).set_state(thread_id, state="paused")))
+
+
+@iterate_app.command("resume")
+def iterate_resume(thread_id: str) -> None:
+    with _service() as service:
+        typer.echo(json.dumps(_iteration_service(service).set_state(thread_id, state="active")))
+
+
+@iterate_app.command("stop")
+def iterate_stop(
+    thread_id: str, reason: str = typer.Option("user stop", "--reason")
+) -> None:
+    with _service() as service:
+        typer.echo(
+            json.dumps(
+                _iteration_service(service).set_state(
+                    thread_id, state="stopped", reason=reason
+                )
+            )
+        )
+
+
+@iterate_app.command("converge")
+def iterate_converge(
+    thread_id: str, reason: str = typer.Option("converged", "--reason")
+) -> None:
+    with _service() as service:
+        typer.echo(json.dumps(_iteration_service(service).converge(thread_id, reason=reason)))
+
+
+@iterate_app.command("tick")
+def iterate_tick() -> None:
+    """Run one iteration pass (the scheduler also calls this automatically)."""
+    with _service() as service:
+        results = _iteration_service(service).tick()
+        output = json.dumps(results, ensure_ascii=False, sort_keys=True)
+        typer.echo(output if results else "no iteration")
 
 
 def _print_thread(service: ThreadService, thread_id: str, *, events: int = 20) -> None:
@@ -448,6 +553,11 @@ def _run_thread(
             max_steps = max(DEFAULT_MAX_STEPS, plan.recommended_max_steps)
         llm = None
         if mode == "agent":
+            settings = route_continuous_settings(
+                settings,
+                continuous=_iteration_service(service).is_continuous(thread_id),
+                explicit_model=bool(model),
+            )
             try:
                 llm = build_llm(settings)
             except LofriError as exc:
@@ -519,7 +629,9 @@ def scheduler(
     settings = get_settings()
     with _service() as service:
         manager = RunManager(service, settings)
-        dispatch = Scheduler(service, manager, max_concurrent=max_concurrent)
+        dispatch = Scheduler(
+            service, manager, max_concurrent=max_concurrent, iteration=_iteration_service(service)
+        )
         if once:
             started = dispatch.tick()
             for thread_id in started:
@@ -709,7 +821,7 @@ def llm_providers() -> None:
 def llm_models(
     provider: str | None = typer.Option(None, "--provider", help="Provider id (default: current)."),
     refresh: bool = typer.Option(
-        False, "--refresh", help="Ask the vendor for its live model list."
+        False, "--refresh", help="Force a live refresh instead of using the 24-hour cache."
     ),
     tools_only: bool = typer.Option(False, "--tools-only", help="Only show tool-capable models."),
     limit: int = typer.Option(50, "--limit", help="Max rows."),
@@ -722,43 +834,47 @@ def llm_models(
         typer.echo(f"LLM not configured: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     spec = PROVIDERS.get(resolved.provider)
-    models = [item.id for item in spec.models] if spec else []
+    registry_models = [item.id for item in spec.models] if spec else []
+    registry_free = [item.id for item in spec.models if item.free] if spec else []
+    catalog = ModelCatalog(models=tuple(registry_models), free_models=tuple(registry_free))
     source = "registry"
-    if refresh:
-        try:
-            models = fetch_models(resolved)
-            save_cache(settings.home, resolved.provider, models)
-            source = "live"
-        except LofriError as exc:
-            typer.echo(f"discovery failed: {exc}", err=True)
-            if not models:
-                raise typer.Exit(code=2) from exc
-    else:
-        cached = load_cached(settings.home, resolved.provider)
-        if cached:
-            models = cached
-            source = "cache"
+    try:
+        catalog, source = discover_catalog(resolved, settings.home, refresh=refresh)
+    except LofriError as exc:
+        typer.echo(f"discovery failed: {exc}", err=True)
+        if not registry_models:
+            raise typer.Exit(code=2) from exc
+    models = list(catalog.models)
+    free_ids = set(catalog.free_models)
+    non_tool_ids = set(catalog.non_tool_models)
     if tools_only:
         filtered = []
         for model_id in models:
             spec_model = find_model(resolved.provider, model_id)
-            if spec_model is None or spec_model.tools:
+            if model_id not in non_tool_ids and (spec_model is None or spec_model.tools):
                 filtered.append(model_id)
         models = filtered
     typer.echo(
         f"provider {resolved.provider} ({resolved.label})  selected={resolved.model}  "
         f"source={source}  count={len(models)}"
     )
-    typer.echo(f"{'model':<46}{'ctx':>10}{'max_out':>10}{'tools':>7}{'vision':>8}")
+    typer.echo(
+        f"{'model':<46}{'ctx':>10}{'max_out':>10}{'tools':>7}{'vision':>8}{'free':>7}"
+    )
     for model_id in models[:limit]:
         spec_model = find_model(resolved.provider, model_id)
         ctx = spec_model.context_window if spec_model else None
         out = spec_model.max_output if spec_model else None
-        tools = "yes" if (spec_model is None or spec_model.tools) else "no"
+        tools = (
+            "no"
+            if model_id in non_tool_ids or (spec_model and not spec_model.tools)
+            else "yes"
+        )
         vision = "yes" if (spec_model and spec_model.vision) else "no"
+        free = "yes" if model_id in free_ids or (spec_model and spec_model.free) else "no"
         typer.echo(
             f"{_short(model_id, 44):<46}{ctx or '-':>10}{out or '-':>10}"
-            f"{tools:>7}{vision:>8}"
+            f"{tools:>7}{vision:>8}{free:>7}"
         )
     if not models:
         typer.echo(

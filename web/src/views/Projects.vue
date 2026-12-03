@@ -110,7 +110,7 @@ async function createProject() {
         <NFormItem label="工作目录（服务端绝对路径）">
           <NInput
             v-model:value="form.path"
-            placeholder="例如 E:\\project\\SlomwAgent\\workspaces\\demo"
+            placeholder="例如 E:/project/SlomwAgent/workspaces/demo"
           />
         </NFormItem>
       </NForm>

@@ -21,7 +21,7 @@ def test_init_and_doctor(tmp_path: Path, monkeypatch) -> None:  # type: ignore[n
     runner = CliRunner()
     init = runner.invoke(app, ["init"])
     assert init.exit_code == 0, init.output
-    assert "schema   v11" in init.output
+    assert "schema   v14" in init.output
     doctor = runner.invoke(app, ["doctor"])
     assert doctor.exit_code == 0, doctor.output
     assert "journal  wal" in doctor.output

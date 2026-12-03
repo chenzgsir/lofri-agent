@@ -13,6 +13,8 @@ Design notes
   is failed immediately and the lease released, because replaying never helps.
 * Budget exhaustion is a controlled stop, not a crash: the thread is SUSPENDED
   and the lease released, so a human can top up the budget and resume.
+* Exhausted transient model errors are also controlled suspensions; they must not
+  spend the crash budget reserved for lost Workers and unknown tool effects.
 """
 
 from __future__ import annotations
@@ -30,10 +32,11 @@ from pathlib import Path
 from typing import Any
 
 from lofri.config import Settings, get_settings
-from lofri.context import estimate_tokens, trim_messages
+from lofri.context import estimate_tokens, sanitize_messages, trim_messages
 from lofri.errors import (
     ConflictError,
     LeaseLost,
+    NotFoundError,
     RpcError,
     WorkerBudgetExceeded,
     WorkerCrashed,
@@ -43,20 +46,29 @@ from lofri.errors import (
 )
 from lofri.events.models import EventType
 from lofri.ids import new_id
-from lofri.llm.client import LLMClient, build_llm
+from lofri.llm.client import LLMClient, LLMTransientError, build_llm
 from lofri.llm.registry import usage_usd
 from lofri.mcp_client import MCPManager, MCPTool, load_mcp_config
+from lofri.runner.async_jobs import AsyncJobManager
 from lofri.sandbox import SandboxUnavailable
+from lofri.service.async_jobs import AsyncJobService
 from lofri.service.command_risk import is_safe_read_only_command
 from lofri.service.policy import ToolDecision
 from lofri.service.state_machine import TERMINAL
 from lofri.service.thread_service import ThreadService
-from lofri.tools.runtime import TOOL_SCHEMAS, execute_tool, tool_result_content
+from lofri.tools.runtime import (
+    TOOL_SCHEMAS,
+    ToolError,
+    execute_tool,
+    start_async_shell,
+    tool_result_content,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _CHILD_CMD = ["-m", "lofri.runner"]
 SYSTEM_PROMPT = (
-    "You are Lofri, a local-first coding agent. Work only inside the project workspace. "
+    "You are Lofri, a general-purpose agent built on the SuperAgent concept. "
+    "Work only inside the project workspace. "
     "Use fs_read (with offset/limit for large files), fs_search and fs_list for inspection; "
     "use fs_edit for precise edits and fs_write only for new/full files. If the goal "
     "names an exact path or says to modify only one file, write only that path; never "
@@ -64,8 +76,14 @@ SYSTEM_PROMPT = (
     "Prefer fs_read/fs_list for file verification instead of shell_exec (od/stat/python). "
     "Use shell_exec only for tests, lint, builds or other commands, "
     "and never dump environment variables or secrets. Make the smallest necessary change, run "
-    "the relevant tests, and call finish with a concise summary. Do not commit or push unless "
-    "the user explicitly asks."
+    "the relevant tests, and call finish with a concise summary. Never claim a command or check "
+    "passed unless its actual tool result confirms success; report failed checks honestly. "
+    "For debugging tasks, explicitly identify the root causes and changed files. "
+    "On Windows, shell_exec uses cmd.exe: do not use POSIX heredocs or multiline single-quoted "
+    "python -c; prefer project test commands and keep inline Python single-line. "
+    "Keep shell_exec calls few: non-read-only commands wait for human approval, so avoid "
+    "trial-and-error shell loops; prefer fs_* tools or one combined command. "
+    "Do not commit or push unless the user explicitly asks."
 )
 
 
@@ -150,6 +168,7 @@ class WorkerSupervisor:
         self.owner = owner or new_id("run")
         self._mcp: MCPManager | None = None
         self._tool_schemas: list[dict[str, Any]] = list(TOOL_SCHEMAS)
+        self._async_jobs = AsyncJobManager(AsyncJobService(service.db))
 
         self._proc: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str | None] = queue.Queue()
@@ -157,6 +176,8 @@ class WorkerSupervisor:
         self._stderr: deque[str] = deque(maxlen=100)
         self._last_activity = 0.0
         self._heartbeat_stop = threading.Event()
+        self._cancel_requested = threading.Event()
+        self._cancel_reason = "user"
         self._heartbeat_thread: threading.Thread | None = None
         self._lease_error: Exception | None = None
         self._run_started = 0.0
@@ -185,7 +206,12 @@ class WorkerSupervisor:
             else (persisted or DEFAULT_MAX_STEPS)
         )
         if cap != persisted:
-            self.service.update_budget(self.thread_id, max_steps=cap, actor="supervisor")
+            self.service.update_budget(
+                self.thread_id,
+                max_steps=cap,
+                actor="supervisor",
+                owner=self.owner,
+            )
         return cap
 
     def _run(self) -> str:
@@ -216,11 +242,13 @@ class WorkerSupervisor:
         try:
             while True:
                 self._raise_lease_error()
+                if self._cancel_requested.is_set():
+                    return self._cancel_thread()
                 now = time.monotonic()
                 inactive = now - self._last_activity
                 if inactive > self.timeout_s:
                     raise WorkerTimeout(self.timeout_s)
-                wait = min(self.heartbeat_s, self.timeout_s - inactive)
+                wait = min(self.heartbeat_s, 0.2, self.timeout_s - inactive)
                 try:
                     line = self._lines.get(timeout=max(0.01, wait))
                 except queue.Empty:
@@ -230,9 +258,37 @@ class WorkerSupervisor:
                 self._last_activity = time.monotonic()
                 self._check_budget()
                 self._handle_line(line)
+        except LLMTransientError as exc:
+            self._kill()
+            self._exit_code = self._proc.poll() if self._proc is not None else None
+            if self._cancel_requested.is_set():
+                return self._cancel_thread()
+            reason = (
+                f"transient LLM request failed ({exc.cause_type or 'unknown'}); "
+                "resume to retry"
+            )
+            target = self.service.suspend_transient_llm_failure(
+                self.thread_id,
+                owner=self.owner,
+                reason=reason,
+                event_payload={
+                    "model": self.llm.model if self.llm is not None else None,
+                    "error_code": "llm_transient_exhausted",
+                    "retryable": True,
+                    "status_code": exc.status_code,
+                    "cause_type": exc.cause_type,
+                    "attempts": exc.attempts,
+                },
+                exit_code=self._exit_code,
+            )
+            self._exit_recorded = True
+            return target
         except WorkerParked as parked:
             self._kill()
             self._exit_code = self._proc.poll() if self._proc is not None else None
+            if self._cancel_requested.is_set():
+                # The park created a pending approval; cancel withdraws it.
+                return self._cancel_thread()
             self._append_event(
                 EventType.WORKER_EXITED,
                 {
@@ -246,6 +302,8 @@ class WorkerSupervisor:
         except WorkerBudgetExceeded as exc:
             self._kill()
             self._exit_code = self._proc.poll() if self._proc is not None else None
+            if self._cancel_requested.is_set():
+                return self._cancel_thread()
             self._append_event(
                 EventType.WORKER_EXITED,
                 {
@@ -263,8 +321,12 @@ class WorkerSupervisor:
                     "projected_usd": exc.projected_usd,
                 },
             )
-            self.service.interrupt_steps(self.thread_id, reason="budget_exceeded")
-            return self.service.suspend(self.thread_id, str(exc), actor="supervisor")
+            self.service.interrupt_steps(
+                self.thread_id, reason="budget_exceeded", owner=self.owner
+            )
+            return self.service.suspend(
+                self.thread_id, str(exc), actor="supervisor", owner=self.owner
+            )
         except WorkerError as exc:
             fatal = _fatal_sandbox_error(exc)
             if fatal is None:
@@ -280,8 +342,12 @@ class WorkerSupervisor:
                 },
             )
             self._exit_recorded = True
-            self.service.interrupt_steps(self.thread_id, reason="sandbox_unavailable")
-            return self.service.fail(self.thread_id, str(fatal), actor="supervisor")
+            self.service.interrupt_steps(
+                self.thread_id, reason="sandbox_unavailable", owner=self.owner
+            )
+            return self.service.fail(
+                self.thread_id, str(fatal), actor="supervisor", owner=self.owner
+            )
 
         self._wait_for_exit()
         self._append_event(
@@ -313,7 +379,12 @@ class WorkerSupervisor:
         step_id: str | None,
         tool_call_id: str | None,
     ) -> dict[str, Any]:
-        existing = self.service.get_tool_call(tool_call_id)
+        existing = self.service.get_tool_call(
+            tool_call_id, thread_id=self.thread_id
+        )
+        replay = self._replay_tool_response(existing) if existing is not None else None
+        if replay is not None:
+            return replay
         if existing is not None and existing["status"] == "denied":
             denied = {"ok": False, "error": "denied by user"}
             return {
@@ -338,10 +409,20 @@ class WorkerSupervisor:
                 args,
                 tool_call_id,
                 decision,
+                owner=self.owner,
             )
             raise WorkerParked(approval_id)
         if self._mcp is None:
             raise WorkerError("MCP manager is not running")
+        intent = self.service.begin_tool_call(
+            self.thread_id,
+            tool_call_id,
+            tool.openai_name,
+            args,
+            "external",
+            step_id=step_id,
+            owner=self.owner,
+        )
         result = self._mcp.call_tool(tool, args)
         self.service.record_tool_result(
             self.thread_id,
@@ -350,12 +431,15 @@ class WorkerSupervisor:
             args,
             "external",
             result,
+            call_row_id=str(intent["id"]),
+            owner=self.owner,
         )
         message = self.service.append_message(
             self.thread_id,
             role="tool",
             content=tool_result_content(result),
             tool_call_id=tool_call_id,
+            owner=self.owner,
         )
         self.service.append_event(
             self.thread_id,
@@ -367,6 +451,7 @@ class WorkerSupervisor:
                 "ok": result.get("ok", True),
                 "sandbox": f"mcp:{tool.server}",
             },
+            owner=self.owner,
         )
         return {"result": result, "message": message}
 
@@ -429,7 +514,7 @@ class WorkerSupervisor:
         params = message.get("params") or {}
         try:
             result = self._dispatch(method, params)
-        except (WorkerParked, WorkerBudgetExceeded):
+        except (WorkerParked, WorkerBudgetExceeded, LLMTransientError, WorkerCrashed):
             raise
         except Exception as exc:  # keep child honest, then fail the run
             self._raise_lease_error()
@@ -439,6 +524,145 @@ class WorkerSupervisor:
             self._reply(request_id, ok=False, error=f"{type(exc).__name__}: {exc}")
             raise WorkerError(f"checkpoint {method} failed: {exc}") from exc
         self._reply(request_id, ok=True, result=result)
+
+    def _replay_tool_response(self, existing: Any) -> dict[str, Any] | None:
+        status = str(existing["status"])
+        if status == "unknown":
+            result = {
+                "ok": False,
+                "error": (
+                    "tool result is unknown after an interrupted execution; inspect "
+                    "current state and obtain approval before repeating it"
+                ),
+            }
+        elif status == "succeeded":
+            try:
+                result = json.loads(existing["result_json"] or "{}")
+            except json.JSONDecodeError:
+                result = {"ok": False, "error": "stored tool result is invalid"}
+            if not isinstance(result, dict):
+                result = {"ok": False, "error": "stored tool result is invalid"}
+        else:
+            return None
+        tool_call_id = existing["tool_call_id"]
+        message = None
+        if tool_call_id and not self.service.has_tool_result_message(
+            self.thread_id, str(tool_call_id)
+        ):
+            message = self.service.append_message(
+                self.thread_id,
+                role="tool",
+                content=tool_result_content(result),
+                tool_call_id=str(tool_call_id),
+                owner=self.owner,
+            )
+        return {
+            "result": result,
+            "message": message
+            or {
+                "role": "tool",
+                "content": tool_result_content(result),
+                "tool_call_id": tool_call_id,
+            },
+        }
+
+    def _exec_async_tool(
+        self,
+        args: dict[str, Any],
+        step_id: str | None,
+        tool_call_id: str | None,
+        risk: str,
+        intent_id: str,
+    ) -> dict[str, Any]:
+        action = str(args.get("action", ""))
+        try:
+            if action == "start":
+                job = self._async_jobs.service.start(
+                    self.thread_id, args, owner=self.owner, step_id=step_id, risk=risk
+                )
+                try:
+                    process = start_async_shell(self.service, self.thread_id, args)
+                except ToolError as exc:
+                    job = self._async_jobs.service.fail_start(
+                        str(job["id"]), owner=self.owner, error=str(exc)
+                    )
+                    if _fatal_sandbox_error(exc) is not None:
+                        raise
+                else:
+                    job = self._async_jobs.start(
+                        job,
+                        process,
+                        timeout_s=max(1, min(int(args.get("timeout_s", 60) or 60), 300)),
+                        env_warning=getattr(process, "env_warning", None),
+                    )
+                result = self._async_job_result(job)
+            else:
+                job_id = str(args.get("job_id") or "")
+                if not job_id:
+                    raise ToolError("job_id is required")
+                if action == "status":
+                    job = self._async_jobs.status(job_id, thread_id=self.thread_id)
+                elif action == "wait":
+                    job = self._async_jobs.wait(
+                        job_id,
+                        thread_id=self.thread_id,
+                        timeout_s=int(args.get("wait_s", 30) or 30),
+                    )
+                elif action == "stop":
+                    job = self._async_jobs.stop(
+                        job_id, thread_id=self.thread_id, owner=self.owner
+                    )
+                else:
+                    raise ToolError(f"unsupported async action: {action}")
+                result = self._async_job_result(job)
+        except (ConflictError, NotFoundError, PermissionError, ToolError) as exc:
+            result = {"ok": False, "error": str(exc), "async": True}
+        self.service.record_tool_result(
+            self.thread_id,
+            tool_call_id,
+            "async_exec",
+            args,
+            risk,
+            result,
+            call_row_id=intent_id,
+            owner=self.owner,
+        )
+        message = self.service.append_message(
+            self.thread_id,
+            role="tool",
+            content=tool_result_content(result),
+            tool_call_id=tool_call_id,
+            owner=self.owner,
+        )
+        self.service.append_event(
+            self.thread_id,
+            EventType.TOOL_CALL_RESULT,
+            actor="supervisor",
+            step_id=step_id,
+            payload={"tool": "async_exec", "action": action, "ok": result.get("ok", False)},
+            owner=self.owner,
+        )
+        return {"result": result, "message": message}
+
+    @staticmethod
+    def _async_job_result(job: dict[str, Any]) -> dict[str, Any]:
+        state = str(job["state"])
+        result = {
+            "ok": state not in {"failed", "unknown"},
+            "async": True,
+            "job_id": job["id"],
+            "status": state,
+            "pid": job.get("pid"),
+            "sandbox": job.get("sandbox"),
+            "result": job.get("result"),
+            "error": job.get("error"),
+        }
+        if state == "unknown":
+            result["error"] = (
+                job.get("error")
+                or "job outcome is unknown after interruption; inspect state before repeating"
+            )
+        return result
 
     def _dispatch(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "bootstrap":
@@ -455,6 +679,7 @@ class WorkerSupervisor:
                 self.thread_id,
                 int(params["step_no"]),
                 phase=str(params.get("phase", "llm")),
+                owner=self.owner,
             )
             return {"step_id": step_id, "attempt": attempt}
         if method == "step.finish":
@@ -463,6 +688,7 @@ class WorkerSupervisor:
                 int(params["step_no"]),
                 int(params.get("attempt", 1)),
                 status=str(params.get("status", "succeeded")),
+                owner=self.owner,
             )
             return {}
         if method == "artifact.write":
@@ -471,6 +697,7 @@ class WorkerSupervisor:
                 params.get("step_id"),
                 str(params["name"]),
                 str(params["content"]),
+                owner=self.owner,
             )
             return {"artifact_id": artifact_id}
         if method == "message.append":
@@ -480,6 +707,7 @@ class WorkerSupervisor:
                 content=params.get("content"),
                 tool_calls=params.get("tool_calls"),
                 tool_call_id=params.get("tool_call_id"),
+                owner=self.owner,
             )
             return {"message": message}
         if method == "llm.chat":
@@ -490,6 +718,7 @@ class WorkerSupervisor:
             messages, trimmed = trim_messages(
                 messages, max_chars=self.settings.context_max_chars
             )
+            messages = sanitize_messages(messages)
             messages = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
             if trimmed:
                 self.service.append_event(
@@ -500,6 +729,7 @@ class WorkerSupervisor:
                         "messages": len(messages),
                         "max_chars": self.settings.context_max_chars,
                     },
+                    owner=self.owner,
                 )
             self._check_call_budget(messages)
             self.service.append_event(
@@ -508,6 +738,7 @@ class WorkerSupervisor:
                 actor="supervisor",
                 step_id=llm_step_id,
                 payload={"model": self.llm.model, "messages": len(messages)},
+                owner=self.owner,
             )
             response = self.llm.chat(messages, self._tool_schemas)
             self.service.append_message(
@@ -515,6 +746,7 @@ class WorkerSupervisor:
                 role="assistant",
                 content=response.message.get("content"),
                 tool_calls=response.message.get("tool_calls"),
+                owner=self.owner,
             )
             self.service.record_usage(
                 self.thread_id,
@@ -524,6 +756,7 @@ class WorkerSupervisor:
                 completion_tokens=response.usage.completion_tokens,
                 total_tokens=response.usage.total_tokens,
                 latency_ms=response.latency_ms,
+                owner=self.owner,
             )
             self._check_budget()
             return {
@@ -546,7 +779,12 @@ class WorkerSupervisor:
             mcp_tool = self._mcp.resolve(tool_name) if self._mcp is not None else None
             if mcp_tool is not None:
                 return self._exec_mcp_tool(mcp_tool, args, tool_step_id, tool_call_id)
-            existing = self.service.get_tool_call(tool_call_id)
+            existing = self.service.get_tool_call(
+                tool_call_id, thread_id=self.thread_id
+            )
+            replay = self._replay_tool_response(existing) if existing is not None else None
+            if replay is not None:
+                return replay
             if existing is not None and existing["status"] == "denied":
                 denied = {"ok": False, "error": "denied by user"}
                 return {
@@ -562,7 +800,7 @@ class WorkerSupervisor:
                 decision = self.service.evaluate_tool(self.thread_id, tool_name, args)
                 if decision.kind == "approval":
                     if (
-                        tool_name == "shell_exec"
+                        tool_name in {"shell_exec", "async_exec"}
                         and is_safe_read_only_command(
                             str(args.get("command") or "")
                         )
@@ -577,6 +815,7 @@ class WorkerSupervisor:
                             args,
                             tool_call_id,
                             decision,
+                            owner=self.owner,
                         )
                         raise WorkerParked(approval_id)
                 if decision.kind == "deny":
@@ -586,6 +825,7 @@ class WorkerSupervisor:
                         role="tool",
                         content=tool_result_content(denied),
                         tool_call_id=tool_call_id,
+                        owner=self.owner,
                     )
                     self.service.record_tool_denied(
                         self.thread_id,
@@ -594,6 +834,7 @@ class WorkerSupervisor:
                         args,
                         decision.risk,
                         decision.reason,
+                        owner=self.owner,
                     )
                     self.service.append_event(
                         self.thread_id,
@@ -601,19 +842,44 @@ class WorkerSupervisor:
                         actor="supervisor",
                         step_id=tool_step_id,
                         payload={"tool": tool_name, "reason": decision.reason},
+                        owner=self.owner,
                     )
                     return {"result": denied, "message": message}
                 risk = decision.risk
             else:
                 risk = str(existing["risk"]) if existing is not None else "read"
 
-            result = execute_tool(
-                self.service,
+            intent = self.service.begin_tool_call(
                 self.thread_id,
-                tool_step_id,
+                tool_call_id,
                 tool_name,
                 args,
+                risk,
+                step_id=tool_step_id,
+                owner=self.owner,
             )
+            if tool_name == "async_exec":
+                return self._exec_async_tool(
+                    args,
+                    tool_step_id,
+                    tool_call_id,
+                    risk,
+                    str(intent["id"]),
+                )
+            try:
+                result = execute_tool(
+                    self.service,
+                    self.thread_id,
+                    tool_step_id,
+                    tool_name,
+                    args,
+                    owner=self.owner,
+                )
+            except ToolError as exc:
+                # A ToolError can wrap a fatal sandbox failure; replay must stay fail-closed.
+                if _fatal_sandbox_error(exc) is not None:
+                    raise
+                result = {"ok": False, "error": str(exc)}
             self.service.record_tool_result(
                 self.thread_id,
                 tool_call_id,
@@ -621,12 +887,15 @@ class WorkerSupervisor:
                 args,
                 risk,
                 result,
+                call_row_id=str(intent["id"]),
+                owner=self.owner,
             )
             message = self.service.append_message(
                 self.thread_id,
                 role="tool",
                 content=tool_result_content(result),
                 tool_call_id=tool_call_id,
+                owner=self.owner,
             )
             self.service.append_event(
                 self.thread_id,
@@ -638,6 +907,7 @@ class WorkerSupervisor:
                     "ok": result.get("ok", True),
                     "sandbox": result.get("sandbox"),
                 },
+                owner=self.owner,
             )
             return {"result": result, "message": message}
         if method == "message.append":
@@ -645,16 +915,23 @@ class WorkerSupervisor:
                 self.thread_id,
                 role=str(params.get("role", "user")),
                 content=str(params.get("content", "")),
+                owner=self.owner,
             )
             return {"message": message}
         if method == "thread.complete":
             status = self.service.complete(
-                self.thread_id, actor="worker", summary=str(params.get("summary", ""))
+                self.thread_id,
+                actor="worker",
+                summary=str(params.get("summary", "")),
+                owner=self.owner,
             )
             return {"status": status}
         if method == "thread.fail":
             status = self.service.fail(
-                self.thread_id, str(params.get("error", "worker failed")), actor="worker"
+                self.thread_id,
+                str(params.get("error", "worker failed")),
+                actor="worker",
+                owner=self.owner,
             )
             return {"status": status}
         if method == "thread.suspend":
@@ -662,6 +939,7 @@ class WorkerSupervisor:
                 self.thread_id,
                 str(params.get("reason", "suspended by worker")),
                 actor="worker",
+                owner=self.owner,
             )
             return {"status": status}
         raise RpcError(f"unknown RPC method: {method}")
@@ -697,11 +975,46 @@ class WorkerSupervisor:
                     ) from exc
                 raise WorkerError(f"failed to send to worker: {exc}") from exc
 
-    def steer(self, content: str) -> None:
+    def steer(self, content: str, *, persisted: bool = False) -> None:
         """Inject a user message into the running worker's next step."""
         if not content:
             return
-        self._send({"t": "steer", "content": content})
+        self._send({"t": "steer", "content": content, "persisted": persisted})
+
+    def cancel(self, reason: str = "user") -> None:
+        """Stop at the next loop boundary; an in-flight RPC step finishes first."""
+        if reason:
+            self._cancel_reason = reason
+        self._cancel_requested.set()
+
+    def _cancel_thread(self) -> str:
+        self._kill()
+        self._exit_code = self._proc.poll() if self._proc is not None else None
+        reason = self._cancel_reason or "user"
+        self._append_event(
+            EventType.WORKER_EXITED,
+            {
+                "reason": "cancelled",
+                "cancel_reason": reason,
+                "exit_code": self._exit_code,
+                "stderr": list(self._stderr)[-5:],
+            },
+        )
+        self._exit_recorded = True
+        self.service.interrupt_steps(
+            self.thread_id, reason="cancelled", owner=self.owner
+        )
+        thread = self.service.get_thread(self.thread_id)
+        status = str(thread["status"]) if thread is not None else ""
+        if status in TERMINAL:
+            return status
+        return self.service.transition(
+            self.thread_id,
+            "cancel",
+            actor="user",
+            extra={"reason": reason},
+            owner=self.owner,
+        )
 
     def _check_call_budget(self, messages: list[dict[str, Any]]) -> None:
         """Refuse a call that cannot fit the remaining token or cost budget.
@@ -854,6 +1167,7 @@ class WorkerSupervisor:
             event_type,
             actor="supervisor",
             payload=payload,
+            owner=self.owner,
         )
 
     def _kill(self) -> None:
@@ -875,19 +1189,23 @@ class WorkerSupervisor:
                 self._exit_recorded = True
                 if self._exit_code is None:
                     self._exit_code = proc.poll()
-                self._append_event(
-                    EventType.WORKER_EXITED,
-                    {
-                        "exit_code": self._exit_code,
-                        "stderr": list(self._stderr)[-5:],
-                        "reason": "supervisor_cleanup",
-                    },
-                )
+                try:
+                    self._append_event(
+                        EventType.WORKER_EXITED,
+                        {
+                            "exit_code": self._exit_code,
+                            "stderr": list(self._stderr)[-5:],
+                            "reason": "supervisor_cleanup",
+                        },
+                    )
+                except LeaseLost as exc:
+                    self._lease_error = exc
             for stream in (proc.stdin, proc.stdout, proc.stderr):
                 close = getattr(stream, "close", None)
                 if close is not None:
                     with suppress(OSError):
                         close()
+        self._async_jobs.shutdown()
         if self._mcp is not None:
             self._mcp.stop()
             self._mcp = None

@@ -516,7 +516,7 @@ def get_assignment(conn: sqlite3.Connection, assignment_id: str) -> sqlite3.Row 
 def list_assignments(conn: sqlite3.Connection, ticket_id: str) -> list[sqlite3.Row]:
     return list(
         conn.execute(
-            "SELECT * FROM sa_assignments WHERE ticket_id = ? ORDER BY created_at",
+            "SELECT * FROM sa_assignments WHERE ticket_id = ? ORDER BY created_at, rowid",
             (ticket_id,),
         ).fetchall()
     )
@@ -610,7 +610,7 @@ def create_report(
 def list_reports(conn: sqlite3.Connection, assignment_id: str) -> list[sqlite3.Row]:
     return list(
         conn.execute(
-            "SELECT * FROM sa_reports WHERE assignment_id = ? ORDER BY created_at",
+            "SELECT * FROM sa_reports WHERE assignment_id = ? ORDER BY created_at, rowid",
             (assignment_id,),
         ).fetchall()
     )
@@ -918,3 +918,14 @@ def list_events(
             "SELECT * FROM sa_events ORDER BY created_at LIMIT ?", (limit,)
         ).fetchall()
     )
+
+
+def latest_goal_event(
+    conn: sqlite3.Connection, *, goal_id: str, type: str
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sa_events WHERE type = ?"
+        " AND json_extract(payload_json, '$.goal_id') = ?"
+        " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (type, goal_id),
+    ).fetchone()

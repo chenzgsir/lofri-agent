@@ -3,25 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
 import os
+import re
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from sse_starlette.sse import EventSourceResponse
 
 from lofri import __version__
 from lofri.config import Settings, get_settings
-from lofri.errors import ConflictError, LofriError, NotFoundError
+from lofri.errors import ConflictError, IllegalTransition, LofriError, NotFoundError
 from lofri.events.models import Event
 from lofri.github import GitHubError, publish_review
 from lofri.llm.client import LLMError, build_llm
-from lofri.llm.discovery import fetch_models, load_cached, save_cache
+from lofri.llm.discovery import discover_catalog
 from lofri.llm.registry import (
     PROVIDERS,
     get_provider,
@@ -33,6 +35,8 @@ from lofri.review import create_review_thread
 from lofri.scheduler.dispatch import Scheduler
 from lofri.server.runs import RunManager
 from lofri.server.schemas import (
+    AppendRequest,
+    AppendResponse,
     ApprovalOut,
     ArtifactOut,
     ArtifactTextOut,
@@ -54,9 +58,13 @@ from lofri.server.schemas import (
     ReviewResponse,
     RunRequest,
     RunStatusOut,
+    SimpleCommandRequest,
+    SimpleCommandResponse,
     StepOut,
     SuperagentAnswerRequest,
     SuperagentCandidateRequest,
+    SuperagentGoalItemConfirmRequest,
+    SuperagentGoalRequest,
     SuperagentPolicyRequest,
     SuperagentReportRequest,
     SuperagentRestartRequest,
@@ -67,21 +75,100 @@ from lofri.server.schemas import (
     ThreadSummary,
     UseLlmRequest,
 )
+from lofri.service import attachments as attachment_store
 from lofri.service.capabilities import preflight_task
 from lofri.service.command_risk import classify_command
+from lofri.service.iteration import IterationService
+from lofri.service.project_detail import file_tree
+from lofri.service.project_detail import summarise as summarise_project
 from lofri.service.state_machine import TERMINAL, ThreadStatus
 from lofri.service.thread_service import ThreadService, service_for
 from lofri.store.migrate import current_version
 from lofri.superagent.effects import EffectRunner
+from lofri.superagent.feishu import (
+    FeishuError,
+    feishu_event_text,
+    handle_feishu_event,
+    parse_feishu_webhook,
+    verify_feishu_webhook_signature,
+)
 from lofri.superagent.github_source import handle_github_event
 from lofri.superagent.main_session import MainSession
 from lofri.superagent.passes import PassRunner
+from lofri.superagent.planner import GoalPlanner
 from lofri.superagent.poller import SourcePoller
 from lofri.superagent.router import RouterEngine
+from lofri.superagent.semantic_watchdog import SemanticWatchdog
 from lofri.superagent.service import SuperagentService
 from lofri.superagent.watchdog import Watchdog
 
 DEFAULT_WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
+
+
+_GREETINGS = {"hi", "hello", "你好", "嗨", "在吗", "谢谢", "thanks"}
+_TASK_STARTERS = (
+    "新建",
+    "创建",
+    "实现",
+    "修复",
+    "写",
+    "生成",
+    "添加",
+    "删除",
+    "修改",
+    "改",
+    "重构",
+    "运行",
+    "部署",
+    "提交",
+    "安装",
+    "执行",
+    "补",
+)
+_QUESTION_HINTS = (
+    "吗",
+    "呢",
+    "什么",
+    "为什么",
+    "怎么",
+    "如何",
+    "哪",
+    "谁",
+    "多少",
+    "是否",
+    "能否",
+    "介绍",
+    "解释",
+    "区别",
+    "对比",
+)
+_WORKSPACE_HINTS = (
+    "工作区",
+    "这个项目",
+    "项目里",
+    "仓库",
+    "代码库",
+    "目录里",
+    "当前目录",
+    "文件里",
+)
+
+
+def _looks_like_question(text: str) -> bool:
+    value = text.strip()
+    if not value:
+        return False
+    lowered = value.lower().strip("，,。!！")
+    if lowered in _GREETINGS:
+        return True
+    if value.startswith(_TASK_STARTERS):
+        return False
+    # 问句只要指向当前工作区/项目内容，就需要工具去实际查看，按任务处理。
+    if any(hint in value for hint in _WORKSPACE_HINTS):
+        return False
+    if value.endswith(("?", "？")):
+        return True
+    return any(hint in value for hint in _QUESTION_HINTS)
 
 
 def _llm_info(settings: Settings) -> LlmInfoOut:
@@ -162,6 +249,8 @@ def _thread_summary(row: Any, project_names: dict[str, str]) -> ThreadSummary:
         attempt=int(row["attempt"]),
         priority=int(row["priority"]),
         used_tokens=int(row["used_tokens"]),
+        used_usd=float(row["used_usd"] or 0.0),
+        error=str(row["error"]) if row["error"] else None,
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
         summary=str(row["summary"]),
@@ -209,6 +298,7 @@ def create_app(
     resolved_settings = settings or get_settings()
     resolved_settings.ensure_dirs()
     thread_service = service or service_for(resolved_settings)
+    iteration_service = IterationService(thread_service.db, thread_service)
     llm_factory = llm_factory or build_llm
     run_manager = RunManager(
         thread_service,
@@ -303,6 +393,52 @@ def create_app(
             github_repo=github_repo,
         )
 
+    @api.get("/projects/{name}/detail")
+    def project_detail(name: str) -> dict[str, Any]:
+        project = thread_service.get_project_by_name(name)
+        if project is None:
+            raise HTTPException(status_code=404, detail=f"project not found: {name}")
+        pid = str(project["id"])
+        rows = thread_service.list_threads(project_id=pid, limit=1000)
+        sandbox_name, trust_level, github_repo = _project_policy_out(project)
+        files, truncated = file_tree(
+            Path(str(project["workspace_dir"])), depth=2, limit=200
+        )
+        file_source = "project"
+        file_thread: dict[str, Any] | None = None
+        # Tasks with isolated workspaces write into their own copies, so the
+        # project base can stay empty. Fall back to the newest copy that has
+        # files instead of showing an empty tree.
+        if not files:
+            for row in rows[:20]:
+                workspace = row["workspace_dir"]
+                if not workspace:
+                    continue
+                copied, copied_truncated = file_tree(Path(str(workspace)), depth=2, limit=200)
+                if copied:
+                    files, truncated = copied, copied_truncated
+                    file_source = "thread"
+                    file_thread = {"id": str(row["id"]), "title": str(row["title"])}
+                    break
+        return {
+            "project": {
+                "id": pid,
+                "name": str(project["name"]),
+                "workspace_dir": str(project["workspace_dir"]),
+                "max_parallel": int(project["max_parallel"]),
+                "created_at": str(project["created_at"]),
+                "thread_count": len(rows),
+                "sandbox": sandbox_name,
+                "trust_level": trust_level,
+                "github_repo": github_repo,
+            },
+            "stats": summarise_project(rows),
+            "files": files,
+            "truncated": truncated,
+            "file_source": file_source,
+            "file_thread": file_thread,
+        }
+
     @api.get("/artifacts/{artifact_id}")
     def download_artifact(artifact_id: str) -> FileResponse:
         artifact = thread_service.get_artifact(artifact_id)
@@ -374,6 +510,157 @@ def create_app(
         )
 
     # ------------------------------------------------------------------ webhook
+    def _feishu_decision(text: str) -> str | None:
+        words = [w for w in re.split(r"[\s,，。.!！:：、]+", text.strip().lower()) if w]
+        approve = {"批准", "同意", "通过", "approve", "approved", "ok", "yes"}
+        reject = {"拒绝", "驳回", "reject", "rejected", "no"}
+        for word in words:
+            if word in reject:
+                return "reject"
+            if word in approve:
+                return "approve"
+        return None
+
+    def _feishu_try_approval(
+        superagent: SuperagentService,
+        source: dict[str, Any],
+        message: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Decide the chat's current pending approval from a short text command."""
+        text = feishu_event_text(message)
+        if not text:
+            return None
+        decision = _feishu_decision(text)
+        if decision is None:
+            return None
+        chat_id = str(message.get("chat_id") or "")
+        thread = superagent.find_thread_by_external(str(source["id"]), chat_id)
+        if thread is None:
+            return None
+        ticket = superagent.ticket_for_thread(str(thread["id"]))
+        if ticket is None:
+            return None
+        ticket_id = str(ticket["id"])
+        detail = superagent.ticket_detail(ticket_id)
+        executor_ids = [
+            str(item["executor_thread_id"])
+            for item in reversed(detail["assignments"])
+            if item.get("executor_thread_id")
+        ]
+        pending: list[Any] = []
+        for executor_id in executor_ids:
+            pending = thread_service.list_approvals(
+                status="pending", thread_id=executor_id
+            )
+            if pending:
+                break
+        if not pending:
+            return None
+        approval = pending[-1]
+        approval_id = str(approval["id"])
+        try:
+            request = json.loads(approval["request_json"] or "{}")
+        except json.JSONDecodeError:
+            request = {}
+        args = request.get("args") if isinstance(request.get("args"), dict) else {}
+        tool = str(request.get("tool") or request.get("name") or approval_id)
+        command = str(args.get("command") or "")
+        if (
+            decision == "approve"
+            and command
+            and classify_command(command) == "destructive"
+            and "确认" not in text
+        ):
+            superagent.reply_ticket(
+                ticket_id,
+                "该操作被标记为破坏性命令。确认执行请回复：确认批准",
+                actor="feishu-source",
+                dedupe_key=f"feishu-approval:{approval_id}:ack",
+            )
+            return {"ok": True, "approval_id": approval_id, "decision": "needs_ack"}
+        reviewer = f"feishu:{message.get('sender_id') or 'user'}"
+        try:
+            result = thread_service.decide_approval(
+                approval_id, decision=decision, reviewer=reviewer, reason="decided via Feishu"
+            )
+        except (NotFoundError, ConflictError) as exc:
+            superagent.reply_ticket(
+                ticket_id,
+                f"审批未执行：{exc}",
+                actor="feishu-source",
+                dedupe_key=f"feishu-approval:{approval_id}:error",
+            )
+            return {"ok": True, "approval_id": approval_id, "error": str(exc)}
+        with contextlib.suppress(LofriError):
+            run_manager.resume(str(result["thread_id"]))
+        label = "通过" if decision == "approve" else "拒绝"
+        superagent.reply_ticket(
+            ticket_id,
+            f"审批已{label}：{tool}",
+            actor="feishu-source",
+            dedupe_key=f"feishu-approval:{approval_id}:{decision}",
+        )
+        return {
+            "ok": True,
+            "approval_id": approval_id,
+            "decision": decision,
+            "thread_id": str(result["thread_id"]),
+        }
+
+    @api.post("/webhooks/feishu")
+    async def feishu_webhook(request: Request) -> dict[str, Any]:
+        secret = resolved_settings.feishu_webhook_secret or ""
+        if not secret:
+            raise HTTPException(
+                status_code=503,
+                detail="LOFRI_FEISHU_WEBHOOK_SECRET is not configured",
+            )
+        body = await request.body()
+        try:
+            verify_feishu_webhook_signature(
+                body=body,
+                timestamp=request.headers.get("x-lark-timestamp", ""),
+                nonce=request.headers.get("x-lark-nonce", ""),
+                secret=secret,
+                signature=request.headers.get("x-lark-signature", ""),
+            )
+        except FeishuError as exc:
+            raise HTTPException(status_code=exc.status or 401, detail=str(exc)) from exc
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail="invalid JSON") from exc
+        try:
+            parsed = parse_feishu_webhook(
+                payload,
+                verification_token=resolved_settings.feishu_verification_token or "",
+            )
+        except FeishuError as exc:
+            raise HTTPException(status_code=exc.status or 400, detail=str(exc)) from exc
+        if parsed["kind"] == "challenge":
+            return {"challenge": parsed["challenge"]}
+        if parsed["kind"] != "message":
+            return {"ok": True, "ignored": parsed.get("event_type")}
+        message = parsed["message"]
+        superagent = _superagent()
+        source = superagent.find_feishu_source(str(message.get("chat_id") or ""))
+        if source is None:
+            return {
+                "ok": True,
+                "ignored": "no superagent source for chat",
+                "chat_id": message.get("chat_id"),
+            }
+        approval = _feishu_try_approval(superagent, source, message)
+        if approval is not None:
+            return {"ok": True, "approval": approval}
+        try:
+            result = handle_feishu_event(
+                superagent, thread_service, source, message, main_session=None
+            )
+        except FeishuError as exc:
+            raise HTTPException(status_code=exc.status or 400, detail=str(exc)) from exc
+        return {"ok": True, "superagent": result}
+
     @api.post("/webhooks/github", status_code=202)
     async def github_webhook(request: Request) -> dict[str, Any]:
         secret = os.environ.get("GITHUB_WEBHOOK_SECRET", "")
@@ -586,11 +873,19 @@ def create_app(
             llm = None
         return MainSession(thread_service.db, _router(), llm=llm)
 
+    def _planner() -> GoalPlanner:
+        llm = None
+        try:
+            llm = llm_factory(resolved_settings)
+        except Exception:
+            llm = None
+        return GoalPlanner(thread_service.db, _superagent(), _router(), llm=llm)
+
     @api.post("/superagent/router/run")
     def superagent_router_run() -> dict[str, Any]:
         return {"results": _main_session().run_once()}
 
-    def _deliver_input(ticket_id: str, input_id: str) -> None:
+    def _deliver_input(ticket_id: str, input_id: str) -> str | None:
         input_row = next(
             (
                 item
@@ -625,22 +920,45 @@ def create_app(
                 trigger_payload.get("body") or trigger_payload.get("title") or ""
             )
         message = f"[Superagent input {input_id}]\n{content or 'New ticket input'}"
-        if run_manager.steer(str(assignment["executor_thread_id"]), message):
-            return
-        thread_service.append_message(
-            str(assignment["executor_thread_id"]),
-            role="user",
-            content=message,
+        executor_thread_id = str(assignment["executor_thread_id"])
+        already_appended = any(
+            str(item.get("content") or "").startswith(f"[Superagent input {input_id}]")
+            for item in thread_service.list_messages(executor_thread_id)
         )
+        if not already_appended:
+            thread_service.append_message(
+                executor_thread_id,
+                role="user",
+                content=message,
+            )
+        if input_row.get("kind") == "context":
+            return None
+        run_manager.steer(executor_thread_id, message, persisted=True)
+        thread = thread_service.get_thread(executor_thread_id)
+        if thread is not None and thread["status"] in {"COMPLETED", "SUSPENDED"}:
+            return executor_thread_id
+        return None
 
     def _effect_runner() -> EffectRunner:
         def launch(thread_id: str) -> Any:
-            return run_manager.start(
-                thread_id,
-                RunRequest(mode="agent", max_steps=32),
-            )
+            thread = thread_service.get_thread(thread_id)
+            if thread is not None and thread["status"] == "COMPLETED":
+                thread_service.transition(thread_id, "iterate", actor="superagent")
+            try:
+                return run_manager.start(
+                    thread_id,
+                    RunRequest(mode="agent", max_steps=32),
+                )
+            except ConflictError:
+                record = run_manager.get(thread_id)
+                if record is not None and record.state == "running":
+                    return record
+                raise
 
         def can_launch(thread_id: str) -> bool:
+            active_thread_ids = run_manager.active_thread_ids()
+            if thread_id in active_thread_ids:
+                return True
             thread = thread_service.get_thread(thread_id)
             if thread is None:
                 return False
@@ -656,7 +974,7 @@ def create_app(
             if _superagent().is_human_initiated(thread_id):
                 limit += 1
             active = 0
-            for active_thread_id in run_manager.active_thread_ids():
+            for active_thread_id in active_thread_ids:
                 active_thread = thread_service.get_thread(active_thread_id)
                 if (
                     active_thread is not None
@@ -697,8 +1015,28 @@ def create_app(
         expired = _router().expire_candidates()
         return {"results": _effect_runner().run_due(), "expired": expired}
 
+    def _recover_watchdog_assignment(assignment_id: str) -> bool:
+        assignment = _superagent().get_assignment(assignment_id)
+        if assignment["state"] != "running" or not assignment["executor_thread_id"]:
+            return False
+        return str(assignment["executor_thread_id"]) in _recovery_tick()
+
+    def _semantic_watchdog() -> SemanticWatchdog:
+        llm = None
+        try:
+            llm = llm_factory(resolved_settings)
+        except Exception:
+            llm = None
+        return SemanticWatchdog(
+            thread_service.db,
+            _superagent(),
+            llm=llm,
+            recover=_recover_watchdog_assignment,
+        )
+
     def _watchdog_tick() -> dict[str, Any]:
         report = Watchdog(thread_service.db).inspect()
+        report["semantic"] = _semantic_watchdog().run_once().get("semantic")
         app.state.watchdog_report = report
         return report
 
@@ -711,15 +1049,20 @@ def create_app(
     def _router_tick() -> list[dict[str, Any]]:
         return _main_session().run_once()
 
+    def _planner_tick() -> list[dict[str, Any]]:
+        return _planner().run_pass()
+
     pass_runner = PassRunner(_superagent_tick, interval_s=1.0)
     recovery_runner = PassRunner(_recovery_tick, interval_s=15.0)
     watchdog_runner = PassRunner(_watchdog_tick, interval_s=60.0)
     poll_runner = PassRunner(_poll_tick, interval_s=60.0)
     router_runner = PassRunner(_router_tick, interval_s=5.0)
+    planner_runner = PassRunner(_planner_tick, interval_s=10.0)
     scheduler = Scheduler(
         thread_service,
         run_manager,
         max_concurrent=resolved_settings.scheduler_max_concurrent,
+        iteration=iteration_service,
     )
     scheduler_runner = PassRunner(
         scheduler.tick, interval_s=resolved_settings.scheduler_interval_s
@@ -729,6 +1072,7 @@ def create_app(
     app.state.watchdog_runner = watchdog_runner
     app.state.poll_runner = poll_runner
     app.state.router_runner = router_runner
+    app.state.planner_runner = planner_runner
     app.state.scheduler = scheduler
     app.state.scheduler_runner = scheduler_runner
     if enable_passes:
@@ -737,11 +1081,13 @@ def create_app(
         app.router.add_event_handler("startup", watchdog_runner.start)
         app.router.add_event_handler("startup", poll_runner.start)
         app.router.add_event_handler("startup", router_runner.start)
+        app.router.add_event_handler("startup", planner_runner.start)
         app.router.add_event_handler("shutdown", pass_runner.stop)
         app.router.add_event_handler("shutdown", recovery_runner.stop)
         app.router.add_event_handler("shutdown", watchdog_runner.stop)
         app.router.add_event_handler("shutdown", poll_runner.stop)
         app.router.add_event_handler("shutdown", router_runner.stop)
+        app.router.add_event_handler("shutdown", planner_runner.stop)
         if enable_scheduler:
             app.router.add_event_handler("startup", scheduler_runner.start)
             app.router.add_event_handler("shutdown", scheduler_runner.stop)
@@ -761,6 +1107,23 @@ def create_app(
     @api.get("/superagent/watchdog")
     def superagent_watchdog() -> dict[str, Any]:
         return _watchdog_tick()
+
+    @api.post("/superagent/watchdog/run")
+    def superagent_watchdog_run() -> dict[str, Any]:
+        return _semantic_watchdog().run_once(force=True)
+
+    @api.get("/superagent/watchdog/session")
+    def superagent_watchdog_session() -> dict[str, Any]:
+        return _semantic_watchdog().session()
+
+    @api.post("/superagent/watchdog/ask")
+    def superagent_watchdog_ask(
+        payload: Annotated[dict[str, Any], Body(...)],
+    ) -> dict[str, Any]:
+        try:
+            return _semantic_watchdog().ask(str(payload.get("question") or ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @api.get("/superagent/attention-metrics")
     def superagent_attention_metrics() -> dict[str, Any]:
@@ -901,6 +1264,88 @@ def create_app(
     def superagent_policy() -> dict[str, Any]:
         return _superagent().latest_policy()
 
+    @api.post("/superagent/goals")
+    def superagent_create_goal(payload: SuperagentGoalRequest) -> dict[str, Any]:
+        try:
+            snapshot = _planner().create_goal(
+                payload.title,
+                payload.goal,
+                source_id=payload.source_id,
+                actor=payload.actor,
+                project=payload.project,
+                max_iterations=payload.max_iterations,
+                max_items=payload.max_items,
+            )
+            if payload.auto_plan:
+                snapshot = _planner().plan(str(snapshot["goal"]["id"]))
+            return snapshot
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api.get("/superagent/goals")
+    def superagent_goals(
+        status: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        return _planner().list_goals(status=status, limit=limit)
+
+    @api.get("/superagent/goals/{goal_id}")
+    def superagent_goal(goal_id: str) -> dict[str, Any]:
+        try:
+            return _planner().snapshot(goal_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.post("/superagent/goals/{goal_id}/plan")
+    def superagent_plan_goal(goal_id: str) -> dict[str, Any]:
+        try:
+            return _planner().plan(goal_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.post("/superagent/goals/{goal_id}/pass")
+    def superagent_goal_pass(goal_id: str) -> dict[str, Any]:
+        try:
+            return _planner().pass_once(goal_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.post("/superagent/goals/{goal_id}/items/{item_id}/confirm")
+    def superagent_confirm_goal_item(
+        goal_id: str, item_id: str, payload: SuperagentGoalItemConfirmRequest
+    ) -> dict[str, Any]:
+        try:
+            return _planner().confirm_item_done(
+                goal_id,
+                item_id,
+                evidence=payload.evidence,
+                actor=payload.actor,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api.post("/superagent/goals/{goal_id}/pause")
+    def superagent_pause_goal(goal_id: str) -> dict[str, Any]:
+        try:
+            return _planner().pause_goal(goal_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except IllegalTransition as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @api.post("/superagent/goals/{goal_id}/resume")
+    def superagent_resume_goal(goal_id: str) -> dict[str, Any]:
+        try:
+            return _planner().resume_goal(goal_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except IllegalTransition as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @api.get("/superagent/tickets")
     def superagent_tickets(
         state: str | None = Query(default=None),
@@ -931,11 +1376,22 @@ def create_app(
     @api.post("/superagent/tickets/{ticket_id}/stop")
     def superagent_stop(ticket_id: str) -> dict[str, Any]:
         try:
-            return _superagent().stop_ticket(ticket_id)
+            service = _superagent()
+            executor_ids = [
+                str(assignment["executor_thread_id"])
+                for assignment in service.ticket_detail(ticket_id)["assignments"]
+                if assignment.get("executor_thread_id")
+            ]
+            result = service.stop_ticket(ticket_id)
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        for thread_id in executor_ids:
+            record = run_manager.get(thread_id)
+            if record is not None and record.state == "running":
+                run_manager.cancel(thread_id)
+        return result
 
     @api.post("/superagent/assignments/{assignment_id}/run")
     def superagent_run_assignment(assignment_id: str) -> dict[str, Any]:
@@ -1056,6 +1512,130 @@ def create_app(
             raise HTTPException(status_code=500, detail="thread vanished")
         return _thread_summary(thread, {str(thread["project_id"]): str(thread["project_name"])})
 
+    @api.post("/threads/{thread_id}/append", response_model=AppendResponse)
+    def append_to_thread(thread_id: str, payload: AppendRequest) -> AppendResponse:
+        thread = thread_service.get_thread(thread_id)
+        if thread is None:
+            raise HTTPException(status_code=404, detail="thread not found")
+        status = str(thread["status"])
+        if status == "WAITING_APPROVAL":
+            raise HTTPException(status_code=409, detail="请先处理该任务的审批")
+        thread_service.append_message(thread_id, role="user", content=payload.text)
+        if run_manager.steer(thread_id, payload.text, persisted=True):
+            return AppendResponse(thread_id=thread_id, state="steered", status=status)
+        if status == "SUSPENDED":
+            thread_service.transition(thread_id, "resume", actor="user")
+        elif status == "COMPLETED":
+            thread_service.transition(thread_id, "iterate", actor="user")
+        if status in {"SUSPENDED", "COMPLETED", "PENDING"}:
+            try:
+                run_manager.start(thread_id, RunRequest(mode="agent"))
+            except (ConflictError, LofriError) as exc:
+                return AppendResponse(
+                    thread_id=thread_id, state=f"queued: {exc}", status=status
+                )
+            return AppendResponse(thread_id=thread_id, state="started", status=status)
+        return AppendResponse(thread_id=thread_id, state="appended", status=status)
+
+    @api.post("/simple/command", response_model=SimpleCommandResponse)
+    def simple_command(payload: SimpleCommandRequest) -> SimpleCommandResponse:
+        text = payload.text.strip()
+        items = [
+            (item.name, item.path, item.content_base64)
+            for item in payload.attachments
+        ]
+        try:
+            prepared = attachment_store.prepare(items)
+        except attachment_store.AttachmentError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        wants_answer = (
+            payload.mode == "ask"
+            or (payload.mode == "auto" and _looks_like_question(text))
+        ) and not prepared
+        if wants_answer:
+            try:
+                client = llm_factory(resolved_settings)
+            except LofriError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            try:
+                response = client.chat(
+                    [
+                        {
+                            "role": "system",
+                            "content": "You are Lofri (spelled L-o-f-r-i), a general-purpose "
+                            "agent built on the SuperAgent concept, not a coding assistant. "
+                            "If asked who you are, answer in the user's language with: "
+                            "我是 Lofri，基于 SuperAgent 理念构建的通用智能体助手。"
+                            " Answer briefly. Do not create or claim to create tasks.",
+                        },
+                        {"role": "user", "content": text},
+                    ],
+                    [],
+                )
+            except LLMError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            return SimpleCommandResponse(
+                kind="answer", answer=response.message.get("content") or ""
+            )
+        name = (payload.project or "").strip() or "默认"
+        if thread_service.get_project_by_name(name) is None:
+            thread_service.ensure_project(name, resolved_settings.workspaces_dir / name)
+        first_line = next(
+            (line.strip() for line in text.splitlines() if line.strip()), text
+        )
+        title = first_line[:80] or "新任务"
+        thread_id = thread_service.create_thread(
+            project_name=name,
+            title=title,
+            goal=text,
+            priority=1,
+            isolate_workspace=True,
+        )
+        saved: list[str] = []
+        if prepared:
+            created = thread_service.get_thread(thread_id)
+            workspace = Path(str(created["workspace_dir"])) if created else None
+            try:
+                if workspace is None:
+                    raise attachment_store.AttachmentError("thread workspace missing")
+                saved = attachment_store.write(workspace, prepared)
+            except (attachment_store.AttachmentError, OSError) as exc:
+                thread_service.transition(thread_id, "cancel", actor="user")
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            thread_service.append_message(
+                thread_id,
+                role="user",
+                content="用户附带了以下文件（工作区相对路径）：\n"
+                + "\n".join(f"- {path}" for path in saved),
+            )
+        run_state: str | None = None
+        run_error: str | None = None
+        try:
+            record = run_manager.start(thread_id, RunRequest(mode="agent"))
+            run_state = record.state
+        except ConflictError:
+            # The scheduler may claim the fresh PENDING thread a moment before
+            # this call. That is a successful start, not a failure.
+            current = thread_service.get_thread(thread_id)
+            if current is not None and str(current["status"]) in {
+                "RUNNING",
+                "WAITING_APPROVAL",
+            }:
+                run_state = "running"
+            else:
+                run_error = "thread is already running in the web server"
+        except LofriError as exc:
+            run_error = str(exc)
+        return SimpleCommandResponse(
+            kind="task",
+            thread_id=thread_id,
+            title=title,
+            project=name,
+            run_state=run_state,
+            run_error=run_error,
+            attachments=saved or None,
+        )
+
     @api.get("/threads", response_model=list[ThreadSummary])
     def list_threads(
         status: str | None = Query(default=None),
@@ -1098,6 +1678,10 @@ def create_app(
             for message in thread_service.list_messages(thread_id)
         ]
         record = run_manager.get(thread_id)
+        approvals = thread_service.list_approvals(thread_id=thread_id)
+        if str(thread["status"]) != "WAITING_APPROVAL":
+            # Legacy rows written before withdrawal existed must not surface as decidable.
+            approvals = [row for row in approvals if row["status"] != "pending"]
         return {
             "id": str(thread["id"]),
             "project_name": str(thread["project_name"]),
@@ -1117,8 +1701,7 @@ def create_app(
             "artifacts": [artifact.model_dump() for artifact in artifacts],
             "messages": [message.model_dump() for message in messages],
             "approvals": [
-                _approval_out(row, thread_service).model_dump()
-                for row in thread_service.list_approvals(thread_id=thread_id)
+                _approval_out(row, thread_service).model_dump() for row in approvals
             ],
             "run": {
                 "state": record.state if record else "idle",
@@ -1232,6 +1815,12 @@ def create_app(
     ) -> dict[str, Any]:
         if thread_service.get_thread(thread_id) is None:
             raise HTTPException(status_code=404, detail="thread not found")
+        record = run_manager.get(thread_id)
+        if record is not None and record.state == "running":
+            # Forcing a live run would race the supervisor; cancel it instead.
+            raise HTTPException(
+                status_code=409, detail="thread is running; cancel it instead"
+            )
         recovered = thread_service.recover(force=force)
         return {"recovered": recovered}
 
@@ -1239,7 +1828,13 @@ def create_app(
     def cancel_thread(thread_id: str) -> dict[str, Any]:
         record = run_manager.get(thread_id)
         if record is not None and record.state == "running":
-            raise HTTPException(status_code=409, detail="thread is running; wait or recover")
+            if not run_manager.cancel(thread_id):
+                raise HTTPException(
+                    status_code=409, detail="thread is starting; retry cancel"
+                )
+            # An in-flight model call completes before the worker stops; the
+            # caller polls the thread detail until it turns CANCELLED.
+            return {"status": "CANCELLING"}
         try:
             status = thread_service.transition(thread_id, "cancel", actor="user")
         except NotFoundError as exc:
@@ -1247,6 +1842,48 @@ def create_app(
         except LofriError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"status": status}
+
+    # ----------------------------------------------------------------- iteration
+    @api.get("/threads/{thread_id}/iteration")
+    def get_iteration(thread_id: str) -> dict[str, Any]:
+        try:
+            return iteration_service.status(thread_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.post("/threads/{thread_id}/iteration", status_code=201)
+    def enable_iteration(
+        thread_id: str,
+        payload: Annotated[dict[str, Any], Body()] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            return iteration_service.enable(thread_id, **(payload or {}))
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except LofriError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api.patch("/threads/{thread_id}/iteration")
+    def update_iteration(
+        thread_id: str, payload: Annotated[dict[str, Any], Body()]
+    ) -> dict[str, Any]:
+        state = payload.get("state")
+        if state not in {"active", "paused", "stopped"}:
+            raise HTTPException(status_code=400, detail="state must be active/paused/stopped")
+        try:
+            return iteration_service.set_state(
+                thread_id, state=state, reason=str(payload.get("reason", ""))
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.get("/iterations")
+    def list_iterations(limit: int = Query(default=100, ge=1)) -> list[dict[str, Any]]:
+        return iteration_service.list_rules(limit=limit)
+
+    @api.post("/iterations/tick")
+    def tick_iterations() -> list[dict[str, Any]]:
+        return iteration_service.tick()
 
     # ----------------------------------------------------------------- approvals
     @api.get("/approvals", response_model=list[ApprovalOut])
@@ -1363,28 +2000,32 @@ def create_app(
         except LofriError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         ids = [model.id for model in spec.models]
+        free_ids = {model.id for model in spec.models if model.free}
+        non_tool_ids = {model.id for model in spec.models if not model.tools}
         source_ids = ids
-        if refresh:
-            candidate = resolved_settings.model_copy(update={"llm_provider": provider})
-            try:
-                resolved = resolve_config(candidate)
-                source_ids = fetch_models(resolved)
-                save_cache(resolved_settings.home, spec.id, source_ids)
-            except LofriError as exc:
+        candidate = resolved_settings.model_copy(update={"llm_provider": provider})
+        try:
+            resolved = resolve_config(candidate)
+            catalog, _source = discover_catalog(
+                resolved, resolved_settings.home, refresh=refresh
+            )
+            source_ids = list(catalog.models)
+            free_ids.update(catalog.free_models)
+            non_tool_ids.update(catalog.non_tool_models)
+        except LofriError as exc:
+            if refresh:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-        else:
-            cached = load_cached(resolved_settings.home, spec.id)
-            if cached:
-                source_ids = cached
         known = {model.id: model for model in spec.models}
         return [
             ModelOut(
                 id=model_id,
                 context_window=known[model_id].context_window if model_id in known else None,
                 max_output=known[model_id].max_output if model_id in known else None,
-                tools=known[model_id].tools if model_id in known else True,
+                tools=model_id not in non_tool_ids
+                and (known[model_id].tools if model_id in known else True),
                 vision=known[model_id].vision if model_id in known else False,
                 known=model_id in known,
+                free=model_id in free_ids,
             )
             for model_id in source_ids
         ]

@@ -8,6 +8,7 @@ from lofri.store import Database, apply_migrations, current_version
 from lofri.store.migrate import discover
 
 EXPECTED_TABLES = {
+    "async_tool_jobs",
     "approvals",
     "artifacts",
     "events",
@@ -19,6 +20,8 @@ EXPECTED_TABLES = {
     "sa_candidates",
     "sa_effects",
     "sa_evals",
+    "sa_goal_items",
+    "sa_goals",
     "sa_inputs",
     "sa_main_messages",
     "sa_main_sessions",
@@ -39,14 +42,14 @@ EXPECTED_TABLES = {
 
 
 def test_migrate_creates_schema(db: Database) -> None:
-    assert current_version(db.conn) == 11
+    assert current_version(db.conn) == 14
     assert {name for name in db.table_names() if not name.startswith("sqlite_")} >= EXPECTED_TABLES
 
 
 def test_migrate_is_idempotent(db: Database) -> None:
-    assert apply_migrations(db) == 11
-    assert apply_migrations(db) == 11
-    assert current_version(db.conn) == 11
+    assert apply_migrations(db) == 14
+    assert apply_migrations(db) == 14
+    assert current_version(db.conn) == 14
 
 
 def test_wal_mode_enabled(db: Database) -> None:

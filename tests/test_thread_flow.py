@@ -41,6 +41,7 @@ def test_thread_lifecycle(service: ThreadService, settings: Settings) -> None:
     row = service.get_thread(thread_id)
     assert row is not None
     assert row["status"] == "COMPLETED"
+    assert row["summary"] == "done"
     assert row["ended_at"]
     assert service.recover_leases() == []
 
@@ -71,8 +72,10 @@ def test_second_claim_is_rejected_while_running(
 
 def test_duplicate_project_rejected(service: ThreadService, settings: Settings) -> None:
     service.create_project("demo", settings.workspaces_dir / "demo")
+    other = settings.workspaces_dir / "other"
     with pytest.raises(ConflictError):
-        service.create_project("demo", settings.workspaces_dir / "other")
+        service.create_project("demo", other)
+    assert not other.exists()
 
 
 def test_events_require_existing_thread(service: ThreadService) -> None:

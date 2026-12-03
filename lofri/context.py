@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import Any
 
@@ -67,3 +68,58 @@ def trim_messages(
             item["content"] = item["content"][:2000] + "\n…[truncated]"
             total -= excess
     return head + tail, True
+
+
+TOOL_RESULT_UNAVAILABLE = "[tool result unavailable after context compaction]"
+
+
+def sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return provider-safe messages without mutating the original history."""
+    result: list[dict[str, Any]] = []
+    pending_call_ids: list[str] = []
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content")
+        tool_calls = message.get("tool_calls")
+        if role == "assistant" and content in (None, "") and not tool_calls:
+            continue
+        if role == "tool":
+            tool_call_id = message.get("tool_call_id")
+            if not isinstance(tool_call_id, str) or tool_call_id not in pending_call_ids:
+                continue
+            pending_call_ids.remove(tool_call_id)
+        else:
+            if pending_call_ids:
+                result.extend(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call_id,
+                        "content": TOOL_RESULT_UNAVAILABLE,
+                    }
+                    for tool_call_id in pending_call_ids
+                )
+                pending_call_ids.clear()
+            pending_call_ids = _tool_call_ids(tool_calls) if role == "assistant" else []
+        result.append(copy.deepcopy(message))
+    result.extend(
+        {
+            "role": "tool",
+            "tool_call_id": tool_call_id,
+            "content": TOOL_RESULT_UNAVAILABLE,
+        }
+        for tool_call_id in pending_call_ids
+    )
+    return result
+
+
+def _tool_call_ids(tool_calls: Any) -> list[str]:
+    if not isinstance(tool_calls, list):
+        return []
+    call_ids: list[str] = []
+    for call in tool_calls:
+        if not isinstance(call, dict):
+            continue
+        call_id = call.get("id")
+        if isinstance(call_id, str) and call_id and call_id not in call_ids:
+            call_ids.append(call_id)
+    return call_ids

@@ -8,6 +8,7 @@ import pytest
 from lofri.errors import ConflictError, IllegalTransition, NotFoundError
 from lofri.llm.client import LLMResponse
 from lofri.service.thread_service import ThreadService
+from lofri.store import repo_approvals
 from lofri.store.db import Database
 from lofri.superagent import (
     AssignmentState,
@@ -238,7 +239,7 @@ def test_blocked_report_keeps_ticket_open(
     assert detail["assignments"][0]["state"] == AssignmentState.ENDED.value
 
 
-def test_ended_ticket_can_resume_and_assign_again(
+def test_ended_ticket_resumes_same_executor_assignment(
     sa: SuperagentService, service: ThreadService, tmp_path: Path
 ) -> None:
     _source, thread_id, trigger_id = _seed(sa, service, tmp_path)
@@ -258,9 +259,11 @@ def test_ended_ticket_can_resume_and_assign_again(
     assert resumed["state"] == TicketState.OPEN.value
     assert resumed["stage"] == TicketStage.WORKING_QUEUED.value
 
-    second = sa.assign_ticket(ticket_id, project_name="demo")
-    assert second["executor_thread_id"] != first["executor_thread_id"]
-    assert len(sa.ticket_detail(ticket_id)["assignments"]) == 2
+    detail = sa.ticket_detail(ticket_id)
+    assert len(detail["assignments"]) == 1
+    assert detail["assignments"][0]["id"] == first["assignment_id"]
+    assert detail["assignments"][0]["state"] == AssignmentState.RUNNING.value
+    assert detail["assignments"][0]["executor_thread_id"] == first["executor_thread_id"]
 
 
 def test_human_follow_up_reaches_executor_as_input(
@@ -284,7 +287,9 @@ def test_human_follow_up_reaches_executor_as_input(
     assert len(inputs) == 1
     assert inputs[0]["payload"]["body"] == "Please also handle Safari"
     assert inputs[0]["delivered_at"] is None
-    sa.assign_ticket(ticket_id, project_name="demo")
+    resumed = sa.ticket_detail(ticket_id)["assignments"][0]
+    assert resumed["id"] == first["assignment_id"]
+    assert resumed["state"] == AssignmentState.RUNNING.value
 
     delivered: list[tuple[str, str]] = []
     runner = EffectRunner(
@@ -340,6 +345,28 @@ def test_stopped_ticket_receives_no_follow_up(
     assert ticket["state"] == TicketState.ENDED.value
     assert ticket["outcome"] == "stopped"
     assert RouterEngine(sa.db, sa).list_inputs(ticket_id) == []
+
+
+def test_stop_ticket_cancels_parked_executor_thread(
+    sa: SuperagentService, service: ThreadService, tmp_path: Path
+) -> None:
+    _source, _thread_id, trigger_id = _seed(sa, service, tmp_path)
+    ticket_id = sa.evaluate(trigger_id)["ticket_id"]
+    assignment = sa.assign_ticket(ticket_id, project_name="demo")
+    executor_id = assignment["executor_thread_id"]
+    service.transition(executor_id, "claim", actor="run")
+    service.transition(executor_id, "approval_required", actor="run")
+    with sa.db.transaction() as conn:
+        repo_approvals.create_approval(
+            conn, thread_id=executor_id, tool_call_id=None, request={"tool": "shell_exec"}
+        )
+
+    sa.stop_ticket(ticket_id, actor="alice")
+
+    executor = service.get_thread(executor_id)
+    assert executor["status"] == "CANCELLED"
+    approvals = service.list_approvals(thread_id=executor_id)
+    assert [row["status"] for row in approvals] == ["expired"]
 
 
 def test_retry_after_blocked_creates_new_assignment(
@@ -420,6 +447,9 @@ def test_attention_answer_returns_ticket_to_queue(
     assert answered["status"] == "answered"
     assert answered["answer"] == "Postgres"
     assert sa.get_ticket(ticket_id)["stage"] == TicketStage.WORKING_QUEUED.value
+    resumed = sa.ticket_detail(ticket_id)["assignments"][0]
+    assert resumed["id"] == assignment["assignment_id"]
+    assert resumed["state"] == AssignmentState.RUNNING.value
 
     router = RouterEngine(sa.db, sa)
     inputs = router.list_inputs(ticket_id)

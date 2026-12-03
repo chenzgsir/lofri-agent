@@ -58,6 +58,31 @@ def append_message(
     }
 
 
+def has_tool_result(
+    conn: sqlite3.Connection, thread_id: str, tool_call_id: str
+) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM messages WHERE thread_id = ? AND role = 'tool'"
+        " AND tool_call_id = ? LIMIT 1",
+        (thread_id, tool_call_id),
+    ).fetchone()
+    return row is not None
+
+
+def latest_contents(
+    conn: sqlite3.Connection, thread_id: str, *, limit: int = 10
+) -> list[str]:
+    rows = conn.execute(
+        "SELECT content FROM ("
+        " SELECT content, seq_no FROM messages"
+        " WHERE thread_id = ? AND compacted = 0 AND content IS NOT NULL"
+        " ORDER BY seq_no DESC LIMIT ?"
+        ") ORDER BY seq_no ASC",
+        (thread_id, limit),
+    ).fetchall()
+    return [str(row["content"]) for row in rows]
+
+
 def list_messages(
     conn: sqlite3.Connection,
     thread_id: str,

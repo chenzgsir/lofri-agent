@@ -114,6 +114,8 @@ export interface ThreadSummary {
   attempt: number;
   priority: number;
   used_tokens: number;
+  used_usd?: number;
+  error?: string | null;
   created_at: string;
   updated_at: string;
   summary: string;
@@ -201,6 +203,7 @@ export interface ModelInfo {
   tools: boolean;
   vision: boolean;
   known: boolean;
+  free?: boolean;
 }
 
 export interface RunResult {
@@ -224,6 +227,73 @@ export interface TestLlmResult {
   error?: string | null;
 }
 
+export interface SimpleAttachment {
+  name: string;
+  path: string;
+  content_base64: string;
+}
+
+export interface SimpleCommandResult {
+  kind: "task" | "answer";
+  thread_id?: string | null;
+  title?: string | null;
+  project?: string | null;
+  answer?: string | null;
+  run_state?: string | null;
+  run_error?: string | null;
+  attachments?: string[] | null;
+}
+
+export interface ProjectStats {
+  threads: number;
+  rounds: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  active: number;
+  tokens: number;
+  usd: number;
+  progress: number;
+}
+
+export interface ProjectFileNode {
+  name: string;
+  dir: boolean;
+  size: number | null;
+  children?: ProjectFileNode[];
+}
+
+export interface ProjectDetailResult {
+  project: Project;
+  stats: ProjectStats;
+  files: ProjectFileNode[];
+  truncated: boolean;
+  file_source: "project" | "thread";
+  file_thread?: { id: string; title: string } | null;
+}
+
+export interface AppendResult {
+  thread_id: string;
+  state: string;
+  status: string;
+}
+
+const ERROR_TEXT: Array<[RegExp, string]> = [
+  [/^thread not found: (.+)$/, "任务不存在：$1"],
+  [/^project not found: (.+)$/, "项目不存在：$1"],
+  [/^project already exists: (.+)$/, "项目已存在：$1"],
+  [/^thread is running; cancel it instead$/, "任务正在运行，请先取消再恢复"],
+  [/^thread is starting; retry cancel$/, "任务正在启动，请稍后再取消"],
+  [/^approval is already (.+)$/, "该审批已处理（$1）"],
+];
+
+function friendlyError(detail: string): string {
+  for (const [pattern, replacement] of ERROR_TEXT) {
+    if (pattern.test(detail)) return detail.replace(pattern, replacement);
+  }
+  return detail;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api/v1${path}`, {
     headers: { "Content-Type": "application/json" },
@@ -237,7 +307,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* keep status text */
     }
-    throw new Error(detail);
+    throw new Error(friendlyError(detail));
   }
   return (await response.json()) as T;
 }
@@ -390,7 +460,24 @@ export interface SuperagentRouteDecision {
 
 export const api = {
   health: () => request<Health>("/health"),
+  simpleCommand: (payload: {
+    text: string;
+    project?: string;
+    mode?: "auto" | "task" | "ask";
+    attachments?: SimpleAttachment[];
+  }) =>
+    request<SimpleCommandResult>("/simple/command", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  appendToThread: (id: string, text: string) =>
+    request<AppendResult>(`/threads/${id}/append`, {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    }),
   projects: () => request<Project[]>("/projects"),
+  projectDetail: (name: string) =>
+    request<ProjectDetailResult>(`/projects/${encodeURIComponent(name)}/detail`),
   createProject: (name: string, path: string) =>
     request<Project>("/projects", { method: "POST", body: JSON.stringify({ name, path }) }),
   threads: (params: { status?: string; project?: string; limit?: number } = {}) => {

@@ -32,12 +32,12 @@ class ChildSession:
         self.stdin = stdin
         self.stdout = stdout
         self._next_id = 0
-        self._steers: list[str] = []
+        self._steers: list[tuple[str, bool]] = []
 
     def _send(self, message: dict[str, Any]) -> None:
         send(self.stdout, message)
 
-    def take_steers(self) -> list[str]:
+    def take_steers(self) -> list[tuple[str, bool]]:
         steers, self._steers = self._steers, []
         return steers
 
@@ -56,7 +56,7 @@ class ChildSession:
             if kind == "steer":
                 content = message.get("content")
                 if content is not None:
-                    self._steers.append(str(content))
+                    self._steers.append((str(content), bool(message.get("persisted"))))
                 continue
             if kind == "res" and message.get("id") == request_id:
                 if not message.get("ok"):
@@ -135,8 +135,9 @@ def _finish(session: ChildSession, summary: str) -> int:
 
 
 def _drain_steers(session: ChildSession, messages: list[dict[str, Any]]) -> None:
-    for content in session.take_steers():
-        session.call("message.append", {"role": "user", "content": content})
+    for content, persisted in session.take_steers():
+        if not persisted:
+            session.call("message.append", {"role": "user", "content": content})
         messages.append({"role": "user", "content": content})
 
 

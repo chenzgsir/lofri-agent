@@ -79,3 +79,22 @@ def count_events(conn: sqlite3.Connection, thread_id: str) -> int:
         "SELECT COUNT(*) AS n FROM events WHERE thread_id = ?", (thread_id,)
     ).fetchone()
     return int(row["n"]) if row else 0
+
+
+def count_claims_since_run_restart(conn: sqlite3.Connection, thread_id: str) -> int:
+    """Normal continuations start a fresh crash budget; total attempts do not."""
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS n FROM events
+        WHERE thread_id = ? AND type = 'scheduler.claimed'
+          AND seq > COALESCE((
+              SELECT MAX(seq) FROM events
+              WHERE thread_id = ? AND type = 'thread.status_changed'
+                AND json_extract(payload_json, '$.trigger') IN (
+                    'resume', 'iterate', 'approve', 'reject', 'requeue', 'user_message'
+                )
+          ), 0)
+        """,
+        (thread_id, thread_id),
+    ).fetchone()
+    return int(row["n"]) if row else 0

@@ -31,6 +31,21 @@ def test_read_commands_and_composites() -> None:
     assert classify_command("od -c docs/a.md && python -c 'print(1)'") == "unknown"
 
 
+def test_compound_read_segments_and_git_queries() -> None:
+    assert classify_command("git status && git diff") == "read"
+    assert classify_command("git log --oneline | head -5") == "read"
+    assert classify_command("cat a.txt | grep foo | wc -l") == "read"
+    assert classify_command("git rev-parse HEAD") == "read"
+    assert classify_command("git ls-files | head -20") == "read"
+    # Shell features that can execute or write are not read-only.
+    assert classify_command("echo $(rm -rf build)") == "unknown"
+    assert classify_command("git log > out.txt") == "unknown"
+    assert classify_command("git log | sh") == "unknown"
+    assert classify_command("git branch -D main") == "unknown"
+    assert classify_command("rm -rf a && git status") == "destructive"
+
+
+
 def test_safe_read_only_auto_approval() -> None:
     assert is_safe_read_only_command("od -c docs/a.md") is True
     assert is_safe_read_only_command("git status") is True

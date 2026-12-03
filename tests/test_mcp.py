@@ -73,7 +73,10 @@ def test_mcp_config_rejects_invalid(tmp_path: Path) -> None:
 
 
 def test_supervisor_calls_mcp_tool(
-    service: ThreadService, settings: Settings, tmp_path: Path
+    service: ThreadService,
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mcp_home = tmp_path / "mcp-home"
     mcp_home.mkdir()
@@ -146,7 +149,22 @@ def test_supervisor_calls_mcp_tool(
         llm=llm,
         settings=mcp_settings,
     )
+    real_begin = service.begin_tool_call
+    observed_intents: list[tuple[str, str]] = []
+
+    def checked_begin(*args: object, **kwargs: object) -> object:
+        intent = real_begin(*args, **kwargs)
+        persisted = service.get_tool_call(intent["tool_call_id"], thread_id=thread_id)
+        assert persisted is not None and persisted["status"] == "running"
+        observed_intents.append((str(persisted["tool_call_id"]), str(persisted["status"])))
+        return intent
+
+    monkeypatch.setattr(service, "begin_tool_call", checked_begin)
     assert supervisor.run() == "COMPLETED"
+    assert observed_intents == [
+        ("call_mcp_1", "running"),
+        ("call_finish_1", "running"),
+    ]
     messages = service.list_messages(thread_id)
     tool_messages = [message for message in messages if message["role"] == "tool"]
     assert any("5" in (message.get("content") or "") for message in tool_messages)

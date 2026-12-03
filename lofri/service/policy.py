@@ -23,6 +23,7 @@ TOOL_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "finish": (),
     "review_submit": (),
     "shell_exec": ("exec",),
+    "async_exec": ("exec",),
     "git": ("vcs.read",),
     "slides_create": ("fs.write",),
     "doc_create": ("fs.write",),
@@ -38,6 +39,7 @@ TOOL_RISK: dict[str, str] = {
     "finish": "none",
     "review_submit": "none",
     "shell_exec": "exec",
+    "async_exec": "exec",
     "git": "write",
     "slides_create": "write",
     "doc_create": "write",
@@ -157,6 +159,14 @@ def evaluate(tool: str, args: dict[str, Any], policy: dict[str, Any] | None = No
         "review_submit",
     }:
         return ToolDecision(kind="allow", risk=risk)
+
+    if tool == "async_exec":
+        action = str(args.get("action", ""))
+        if action == "start":
+            return evaluate("shell_exec", args, policy)
+        if action in {"status", "wait", "stop"}:
+            return ToolDecision(kind="allow", risk="read")
+        return _deny(f"unsupported async action: {action}", risk)
 
     if tool == "shell_exec":
         command = str(args.get("command", ""))

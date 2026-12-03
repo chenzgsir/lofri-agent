@@ -104,3 +104,27 @@ def test_recovery_respects_attempt_limit(
     assert row is not None
     assert row["status"] == "FAILED"
     assert "exhausted" in str(row["error"])
+
+
+def test_normal_continuations_do_not_consume_crash_attempts(
+    service: ThreadService, settings: Settings
+) -> None:
+    thread_id = _new_thread(service, settings)
+    for cycle in range(5):
+        assert service.claim(thread_id, f"cycle-{cycle}")
+        service.suspend(thread_id, "budget exhausted")
+        assert service.resume(thread_id) == "PENDING"
+
+    assert service.claim(thread_id, "crashed-worker")
+    assert service.recover(force=True) == [thread_id]
+    row = service.get_thread(thread_id)
+    assert row is not None
+    assert row["status"] == "PENDING"
+    assert row["attempt"] == 6
+    recovered = [
+        event
+        for event in service.list_events(thread_id, limit=1000)
+        if event.type == "scheduler.recovered"
+    ]
+    assert recovered[-1].payload["attempt"] == 6
+    assert recovered[-1].payload["crash_attempts"] == 1

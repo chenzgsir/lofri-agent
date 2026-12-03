@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from lofri.errors import ConflictError, NotFoundError
+from lofri.errors import ConflictError, LofriError, NotFoundError
 from lofri.github import GitHubError, add_issue_comment
 from lofri.service.thread_service import ThreadService
 from lofri.service.workspace_audit import audit_workspace
@@ -47,6 +47,9 @@ class SuperagentService:
         self.db = db
         self.threads = threads
         self.assessor: Assessor = assessor or KeywordAssessor()
+        from lofri.superagent.channels import ChannelRegistry
+
+        self.channels = ChannelRegistry()
 
     # ---------------------------------------------------------------- sources
     def create_source(
@@ -107,6 +110,23 @@ class SuperagentService:
             if config.get("repo") == repo_full_name:
                 return source
         return None
+
+    def find_feishu_source(self, chat_id: str) -> dict[str, Any] | None:
+        from lofri.superagent.feishu import feishu_chat_allowed
+
+        for source in self.list_sources():
+            if source.get("kind") != "feishu":
+                continue
+            config = source.get("config") or {}
+            if feishu_chat_allowed({"chat_id": chat_id}, config):
+                return source
+        return None
+
+    def find_thread_by_external(
+        self, source_id: str, external_key: str
+    ) -> dict[str, Any] | None:
+        row = repo.get_thread_by_external(self.db.conn, source_id, external_key)
+        return _row(row) if row is not None else None
 
     def source_policy_detail(self, source_id: str) -> dict[str, Any]:
         policy = self.latest_policy()
@@ -407,7 +427,8 @@ class SuperagentService:
             if ticket is None:
                 continue
             ticket_id = str(ticket["id"])
-            if ticket["state"] == TicketState.ENDED.value:
+            context_only = bool(subscription["context_only"])
+            if ticket["state"] == TicketState.ENDED.value and not context_only:
                 if bot or ticket["outcome"] == "stopped":
                     continue
                 if not self._mandate_valid(conn, ticket):
@@ -431,11 +452,14 @@ class SuperagentService:
                         "trigger_id": trigger_id,
                     },
                 )
+                self._resume_latest_assignment(
+                    conn, ticket_id, actor=actor or "system"
+                )
             input_id = repo_router.create_input(
                 conn,
                 ticket_id=ticket_id,
                 trigger_id=trigger_id,
-                kind="context" if subscription["context_only"] else "trigger",
+                kind="context" if context_only else "trigger",
                 payload={
                     "title": payload.get("title") or thread["title"],
                     "body": payload.get("body") or "",
@@ -1166,6 +1190,40 @@ class SuperagentService:
                 "attention_id": attention_id,
             }
 
+    def _resume_latest_assignment(
+        self, conn: Any, ticket_id: str, *, actor: str
+    ) -> None:
+        if repo.running_assignment(conn, ticket_id) is not None:
+            return
+        assignment = next(
+            (
+                item
+                for item in reversed(repo.list_assignments(conn, ticket_id))
+                if item["state"] == AssignmentState.ENDED.value
+                and item["executor_thread_id"]
+            ),
+            None,
+        )
+        if assignment is None:
+            return
+        repo.update_assignment(
+            conn,
+            str(assignment["id"]),
+            state=assignment_transition(AssignmentState.ENDED, "resume").value,
+            ended_at=None,
+        )
+        repo.add_event(
+            conn,
+            ticket_id=ticket_id,
+            thread_id=None,
+            type="assignment.resumed",
+            actor=actor,
+            payload={
+                "assignment_id": str(assignment["id"]),
+                "executor_thread_id": str(assignment["executor_thread_id"]),
+            },
+        )
+
     def resume_ticket(self, ticket_id: str, *, actor: str = "person") -> dict[str, Any]:
         with self.db.transaction() as conn:
             ticket = repo.get_ticket(conn, ticket_id)
@@ -1192,6 +1250,7 @@ class SuperagentService:
                 actor=actor,
                 payload={"previous_outcome": ticket["outcome"]},
             )
+            self._resume_latest_assignment(conn, ticket_id, actor=actor)
             return _row(repo.get_ticket(conn, ticket_id))
 
     def stop_ticket(self, ticket_id: str, *, actor: str = "person") -> dict[str, Any]:
@@ -1226,7 +1285,33 @@ class SuperagentService:
                 actor=actor,
                 payload={},
             )
-            return _row(repo.get_ticket(conn, ticket_id))
+            executor_ids = [
+                str(row["executor_thread_id"])
+                for row in repo.list_assignments(conn, ticket_id)
+                if row["executor_thread_id"]
+            ]
+            result = _row(repo.get_ticket(conn, ticket_id))
+        self._cancel_executor_threads(executor_ids, actor=actor)
+        return result
+
+    def _cancel_executor_threads(self, thread_ids: list[str], *, actor: str) -> None:
+        """A stopped ticket must not leave an executor parked on a live approval."""
+        for thread_id in thread_ids:
+            thread = self.threads.get_thread(thread_id)
+            if thread is None:
+                continue
+            if str(thread["status"]) not in {
+                "PENDING",
+                "WAITING_APPROVAL",
+                "WAITING_INPUT",
+                "SUSPENDED",
+            }:
+                # RUNNING is owned by a supervisor; the web route cancels it.
+                continue
+            try:
+                self.threads.transition(thread_id, "cancel", actor=actor)
+            except LofriError:
+                continue
 
     def _ticket_project(self, ticket_id: str) -> str:
         detail = self.ticket_detail(ticket_id)
@@ -1417,9 +1502,14 @@ class SuperagentService:
             return _row(repo.get_ticket(conn, ticket_id))
 
     def reply_ticket(
-        self, ticket_id: str, body: str, *, actor: str = "router"
+        self,
+        ticket_id: str,
+        body: str,
+        *,
+        actor: str = "router",
+        dedupe_key: str | None = None,
     ) -> dict[str, Any]:
-        """Post a reply through the ticket's Source channel (dry-run by default)."""
+        """Queue a reply through the ticket's Source channel."""
         with self.db.transaction() as conn:
             ticket = repo.get_ticket(conn, ticket_id)
             if ticket is None:
@@ -1434,10 +1524,56 @@ class SuperagentService:
             payload = _loads(origin["payload_json"])
             repo_name = str(payload.get("repo") or "")
             number = payload.get("number")
-            if not repo_name or not isinstance(number, int):
-                raise ValueError("origin trigger has no GitHub repo/number")
             source = repo.get_source(conn, str(ticket["source_id"]))
             config = _loads(source["config_json"]) if source is not None else {}
+            is_feishu = source is not None and str(source["kind"]) == "feishu"
+            if not is_feishu and (not repo_name or not isinstance(number, int)):
+                raise ValueError("origin trigger has no GitHub repo/number")
+            if dedupe_key:
+                for existing in repo.list_outbound_messages(
+                    conn, ticket_id=ticket_id, limit=200
+                ):
+                    existing_payload = _loads(existing["payload_json"])
+                    if existing_payload.get("dedupe_key") == dedupe_key:
+                        return _row(existing)
+            if source is not None and str(source["kind"]) == "feishu":
+                address = payload.get("address")
+                address = address if isinstance(address, dict) else {}
+                chat_id = (
+                    address.get("chat_id")
+                    or payload.get("chat_id")
+                    or config.get("chat_id")
+                )
+                if not isinstance(chat_id, str) or not chat_id:
+                    raise ValueError("feishu reply has no chat_id")
+                dry_run = bool(config.get("channel_dry_run", True))
+                outbound_id = repo.create_outbound_message(
+                    conn,
+                    ticket_id=ticket_id,
+                    payload={
+                        "body": body,
+                        "kind": "router_reply",
+                        "address": {"chat_id": chat_id},
+                        "dry_run": dry_run,
+                        "dedupe_key": dedupe_key,
+                    },
+                    status="pending",
+                )
+                repo_router.enqueue_effect(
+                    conn,
+                    kind="outbound",
+                    key=f"outbound:{outbound_id}",
+                    payload={"ticket_id": ticket_id, "outbound_id": outbound_id},
+                )
+                repo.add_event(
+                    conn,
+                    ticket_id=ticket_id,
+                    thread_id=None,
+                    type="reply.queued",
+                    actor=actor,
+                    payload={"outbound_id": outbound_id, "dry_run": dry_run},
+                )
+                return _row(repo.get_outbound_message(conn, outbound_id))
         dry_run = bool(config.get("channel_dry_run", True))
         try:
             result = add_issue_comment(
@@ -1454,6 +1590,7 @@ class SuperagentService:
                         "repo": repo_name,
                         "number": number,
                         "dry_run": dry_run,
+                        "dedupe_key": dedupe_key,
                         "error": str(exc),
                     },
                     status="pending",
@@ -1482,6 +1619,8 @@ class SuperagentService:
                     "kind": "router_reply",
                     "repo": repo_name,
                     "number": number,
+                    "dry_run": dry_run,
+                    "dedupe_key": dedupe_key,
                     "result": result,
                 },
                 status="dry_run" if dry_run else "sent",
@@ -1498,22 +1637,90 @@ class SuperagentService:
 
     def send_outbound(self, outbound_id: str) -> dict[str, Any]:
         """Re-send a stored outbound message; the effect queue owns the retry."""
+        from lofri.superagent.channels import ChannelReply
+
         with self.db.transaction() as conn:
             row = repo.get_outbound_message(conn, outbound_id)
             if row is None:
                 raise NotFoundError(f"outbound message not found: {outbound_id}")
             payload = _loads(row["payload_json"])
             ticket_id = str(row["ticket_id"])
+            ticket = repo.get_ticket(conn, ticket_id)
+            source = (
+                repo.get_source(conn, str(ticket["source_id"])) if ticket else None
+            )
+            kind = str(source["kind"]) if source is not None else "github"
+            config = _loads(source["config_json"]) if source is not None else {}
+        body = str(payload.get("body") or "")
+        dry_run = bool(payload.get("dry_run", True))
+        if kind != "github":
+            channel = self.channels.get(kind)
+            if channel is None:
+                raise ValueError(f"no channel adapter for source kind: {kind}")
+            address = payload.get("address")
+            address = address if isinstance(address, dict) else {}
+            try:
+                outcome = channel.send(
+                    ChannelReply(
+                        id=outbound_id,
+                        body=body,
+                        address=address,
+                        dry_run=dry_run,
+                    ),
+                    config,
+                )
+            except Exception as exc:
+                with self.db.transaction() as conn:
+                    repo.mark_outbound_message(
+                        conn, outbound_id, status="pending", error=str(exc)
+                    )
+                raise
+            if outcome.state == "gone":
+                with self.db.transaction() as conn:
+                    repo.mark_outbound_message(
+                        conn,
+                        outbound_id,
+                        status="failed",
+                        error=outcome.reason or "destination gone",
+                    )
+                    repo.add_event(
+                        conn,
+                        ticket_id=ticket_id,
+                        thread_id=None,
+                        type="reply.failed",
+                        actor="router",
+                        payload={
+                            "outbound_id": outbound_id,
+                            "reason": outcome.reason,
+                        },
+                    )
+                return _row(repo.get_outbound_message(self.db.conn, outbound_id))
+            with self.db.transaction() as conn:
+                repo.mark_outbound_message(
+                    conn, outbound_id, status="dry_run" if dry_run else "sent"
+                )
+                repo.add_event(
+                    conn,
+                    ticket_id=ticket_id,
+                    thread_id=None,
+                    type="reply.sent",
+                    actor="router",
+                    payload={
+                        "outbound_id": outbound_id,
+                        "dry_run": dry_run,
+                        "result": outcome.result,
+                    },
+                )
+                return _row(repo.get_outbound_message(conn, outbound_id))
         repo_name = str(payload.get("repo") or "")
         number = payload.get("number")
         if not repo_name or not isinstance(number, int):
             raise ValueError("outbound message has no GitHub repo/number")
-        dry_run = bool(payload.get("dry_run", True))
         try:
             result = add_issue_comment(
                 repo=repo_name,
                 issue_number=number,
-                body=str(payload.get("body") or ""),
+                body=body,
                 dry_run=dry_run,
             )
         except GitHubError as exc:
@@ -1613,6 +1820,7 @@ class SuperagentService:
                     outcome=None,
                     ended_at=None,
                 )
+            self._resume_latest_assignment(conn, ticket_id, actor=actor)
             input_id = repo_router.create_input(
                 conn,
                 ticket_id=ticket_id,

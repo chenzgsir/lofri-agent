@@ -144,11 +144,15 @@ class MainSession:
         replay: list[dict[str, Any]] = []
         for row in repo.list_main_messages(self.db.conn, session_id, limit=200):
             role = str(row["role"])
-            if role not in {"user", "assistant"}:
+            payload = json.loads(row["payload_json"] or "{}")
+            worker_report = role == "system" and payload.get("kind") == "worker_report"
+            if role not in {"user", "assistant"} and not worker_report:
                 continue
+            # Worker-controlled reports are context, never system instructions.
+            if worker_report:
+                role = "user"
             content = str(row["content"] or "")
             if not content:
-                payload = json.loads(row["payload_json"] or "{}")
                 calls = payload.get("tool_calls") or []
                 if not calls:
                     continue

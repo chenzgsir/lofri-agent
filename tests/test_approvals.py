@@ -9,6 +9,7 @@ from lofri.config import Settings
 from lofri.llm.client import LLMResponse, LLMUsage, ScriptedLLM
 from lofri.runner.supervisor import WorkerSupervisor
 from lofri.service.thread_service import ThreadService
+from lofri.store import repo_approvals, repo_tool_calls
 
 
 def _approval_script() -> list[LLMResponse]:
@@ -170,6 +171,45 @@ def _cli_env(monkeypatch, settings: Settings) -> None:  # type: ignore[no-untype
     monkeypatch.setattr(
         "lofri.cli.build_llm", lambda _settings: ScriptedLLM(_approval_script())
     )
+
+
+def test_cancel_withdraws_pending_approval(
+    service: ThreadService, settings: Settings
+) -> None:
+    thread_id = _new_thread(service, settings)
+    assert _supervisor(service, thread_id).run() == "WAITING_APPROVAL"
+    approval = service.list_approvals(status="pending")[0]
+
+    assert service.transition(thread_id, "cancel", actor="test") == "CANCELLED"
+
+    assert service.list_approvals(status="pending") == []
+    expired = service.get_approval(str(approval["id"]))
+    assert expired is not None and expired["status"] == "expired"
+    assert expired["reason"] == "thread cancelled"
+
+    calls = repo_tool_calls.list_for_thread(service.db.conn, thread_id)
+    parked = [call for call in calls if call["tool_name"] == "shell_exec"]
+    assert parked and parked[0]["status"] == "cancelled"
+
+    events = service.list_events(thread_id, limit=500)
+    assert any(event.type == "approval.expired" for event in events)
+
+
+def test_pending_list_hides_legacy_orphan_approvals(
+    service: ThreadService, settings: Settings
+) -> None:
+    thread_id = _new_thread(service, settings)
+    assert _supervisor(service, thread_id).run() == "WAITING_APPROVAL"
+    service.transition(thread_id, "cancel", actor="test")
+
+    # Simulate a stale row written before the withdraw fix existed.
+    with service.db.transaction() as conn:
+        repo_approvals.create_approval(
+            conn, thread_id=thread_id, tool_call_id=None, request={"tool": "shell_exec"}
+        )
+
+    assert service.list_approvals(status="pending") == []
+    assert len(service.list_approvals(status=None)) == 2
 
 
 def test_cli_approve_auto_runs_the_thread(

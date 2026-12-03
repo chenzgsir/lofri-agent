@@ -27,6 +27,21 @@ class LLMError(LofriError):
     pass
 
 
+class LLMTransientError(LLMError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        cause_type: str = "",
+        attempts: int = 1,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.cause_type = cause_type
+        self.attempts = attempts
+
+
 _RETRYABLE_EXCEPTIONS = {
     "RateLimitError",
     "APIConnectionError",
@@ -37,10 +52,27 @@ _RETRYABLE_EXCEPTIONS = {
 
 
 def _is_retryable(exc: Exception) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
     if type(exc).__name__ in _RETRYABLE_EXCEPTIONS:
         return True
     status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
     return isinstance(status, int) and (status == 429 or status >= 500)
+
+
+def _wrap_llm_error(prefix: str, exc: Exception) -> LLMError:
+    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    status_code = status if isinstance(status, int) else None
+    cause_type = type(exc).__name__
+    message = f"{prefix}: {cause_type}: {exc}"
+    if _is_retryable(exc):
+        return LLMTransientError(
+            message,
+            status_code=status_code,
+            cause_type=cause_type,
+            attempts=3,
+        )
+    return LLMError(message)
 
 
 def _call_with_retry(fn: Any, *, attempts: int = 3, base_delay: float = 2.0) -> Any:
@@ -172,6 +204,7 @@ class OpenAIChatClient:
             base_url=base_url,
             api_key=api_key or "not-needed",
             timeout=timeout_s,
+            max_retries=0,
             default_headers=headers or None,
         )
 
@@ -182,11 +215,9 @@ class OpenAIChatClient:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
         try:
-            completion = _call_with_retry(
-                lambda: self._client.chat.completions.create(**kwargs)
-            )
+            completion = _call_with_retry(lambda: self._client.chat.completions.create(**kwargs))
         except Exception as exc:
-            raise LLMError(f"LLM request failed: {type(exc).__name__}: {exc}") from exc
+            raise _wrap_llm_error("LLM request failed", exc) from exc
         response = _parse_openai_completion(completion)
         response.latency_ms = int((time.monotonic() - started) * 1000)
         return response
@@ -216,6 +247,7 @@ class AzureOpenAIClient(OpenAIChatClient):
             azure_endpoint=endpoint,
             api_key=api_key,
             api_version=api_version,
+            max_retries=0,
         )
 
 
@@ -319,7 +351,12 @@ class AnthropicChatClient:
             return
         from anthropic import Anthropic
 
-        self._client = Anthropic(base_url=base_url, api_key=api_key or "", timeout=timeout_s)
+        self._client = Anthropic(
+            base_url=base_url,
+            api_key=api_key or "",
+            timeout=timeout_s,
+            max_retries=0,
+        )
 
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
         started = time.monotonic()
@@ -336,7 +373,7 @@ class AnthropicChatClient:
         try:
             completion = _call_with_retry(lambda: self._client.messages.create(**kwargs))
         except Exception as exc:
-            raise LLMError(f"Anthropic request failed: {type(exc).__name__}: {exc}") from exc
+            raise _wrap_llm_error("Anthropic request failed", exc) from exc
 
         text_parts: list[str] = []
         tool_calls: list[dict[str, Any]] = []

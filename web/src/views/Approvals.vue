@@ -12,6 +12,7 @@ import {
   NDescriptionsItem,
   NEmpty,
   NModal,
+  NSelect,
   NSpace,
   NTag,
   useMessage,
@@ -22,6 +23,13 @@ const router = useRouter();
 const message = useMessage();
 const rows = ref<Approval[]>([]);
 const loading = ref(false);
+const status = ref("pending");
+const statusOptions = [
+  { label: "待审批", value: "pending" },
+  { label: "已批准", value: "approved" },
+  { label: "已拒绝", value: "rejected" },
+  { label: "已过期", value: "expired" },
+];
 const selected = ref<Approval | null>(null);
 const showDetail = ref(false);
 const ackDestructive = ref(false);
@@ -80,9 +88,20 @@ const columns = [
     render: (row: Approval) => new Date(row.created_at).toLocaleString(),
   },
   {
+    title: "状态",
+    key: "status",
+    width: 110,
+    render: (row: Approval) =>
+      h(
+        NTag,
+        { size: "small", type: row.status === "pending" ? "warning" : "default" },
+        { default: () => row.status },
+      ),
+  },
+  {
     title: "操作",
     key: "actions",
-    width: 170,
+    width: 210,
     render: (row: Approval) =>
       h(NSpace, null, {
         default: () => [
@@ -91,16 +110,20 @@ const columns = [
             { size: "tiny", onClick: () => openDetail(row) },
             { default: () => "查看" },
           ),
-          h(
-            NButton,
-            { size: "tiny", type: "primary", onClick: () => decide(row, "approve") },
-            { default: () => "批准并继续" },
-          ),
-          h(
-            NButton,
-            { size: "tiny", type: "error", onClick: () => decide(row, "reject") },
-            { default: () => "拒绝" },
-          ),
+          ...(row.status === "pending"
+            ? [
+                h(
+                  NButton,
+                  { size: "tiny", type: "primary", onClick: () => decide(row, "approve") },
+                  { default: () => "批准并继续" },
+                ),
+                h(
+                  NButton,
+                  { size: "tiny", type: "error", onClick: () => decide(row, "reject") },
+                  { default: () => "拒绝" },
+                ),
+              ]
+            : []),
         ],
       }),
   },
@@ -111,7 +134,7 @@ onMounted(load);
 async function load() {
   loading.value = true;
   try {
-    rows.value = await api.approvals("pending");
+    rows.value = await api.approvals(status.value);
   } catch (err) {
     message.error(err instanceof Error ? err.message : String(err));
   } finally {
@@ -167,12 +190,22 @@ async function decide(
         <div class="page-sub">高风险工具调用会暂停在这里；批准后自动续跑，拒绝会作为工具结果返回给模型</div>
       </div>
       <NSpace>
+        <NSelect
+          v-model:value="status"
+          :options="statusOptions"
+          style="width: 140px"
+          @update:value="load"
+        />
         <NButton @click="load">刷新</NButton>
       </NSpace>
     </div>
 
     <NCard size="small">
-      <NEmpty v-if="!rows.length" description="没有待审批的操作" class="empty-pad" />
+      <NEmpty
+        v-if="!rows.length"
+        :description="status === 'pending' ? '没有待审批的操作' : '该状态下没有审批记录'"
+        class="empty-pad"
+      />
       <NDataTable
         v-else
         :columns="columns"

@@ -9,6 +9,7 @@ import hmac
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -45,6 +46,10 @@ from lofri.server.schemas import (
     DecideApprovalRequest,
     DecideApprovalResponse,
     EventOut,
+    FeishuBindRequest,
+    FeishuChannelTestRequest,
+    FeishuCliConfigRequest,
+    FeishuLoginPollRequest,
     GitHubReviewRequest,
     GitHubReviewResponse,
     HealthOut,
@@ -84,12 +89,17 @@ from lofri.service.project_detail import summarise as summarise_project
 from lofri.service.state_machine import TERMINAL, ThreadStatus
 from lofri.service.thread_service import ThreadService, service_for
 from lofri.store.migrate import current_version
+from lofri.superagent import feishu_binding
 from lofri.superagent.effects import EffectRunner
 from lofri.superagent.feishu import (
     FeishuError,
+    add_feishu_profile,
+    allowed_feishu_chat_ids,
     feishu_event_text,
     handle_feishu_event,
+    list_feishu_chats,
     parse_feishu_webhook,
+    probe_lark_cli,
     verify_feishu_webhook_signature,
 )
 from lofri.superagent.github_source import handle_github_event
@@ -1200,6 +1210,93 @@ def create_app(
             for source in sa.list_sources()
         ]
 
+    @api.get("/superagent/channels/feishu")
+    def superagent_feishu_channel() -> dict[str, Any]:
+        sa = _superagent()
+        sources = [
+            source for source in sa.list_sources() if source.get("kind") == "feishu"
+        ]
+        chat_ids: set[str] = set()
+        allowed: set[str] = set()
+        for source in sources:
+            chat_ids |= allowed_feishu_chat_ids(source.get("config") or {})
+            allowed |= set(sa.source_policy_detail(str(source["id"])).get("allowed") or [])
+        return {
+            "webhook_path": "/api/v1/webhooks/feishu",
+            "webhook_secret_configured": bool(
+                resolved_settings.feishu_webhook_secret
+            ),
+            "verification_token_configured": bool(
+                resolved_settings.feishu_verification_token
+            ),
+            "encrypted_events_supported": False,
+            "event_types": ["im.message.receive_v1"],
+            "lark_cli": "lark-cli",
+            "lark_cli_found": shutil.which("lark-cli") is not None,
+            "source_count": len(sources),
+            "chat_ids": sorted(chat_ids),
+            "allowed_open_ids": sorted(allowed),
+        }
+
+    @api.post("/superagent/channels/feishu/test")
+    def superagent_feishu_test(
+        payload: FeishuChannelTestRequest | None = None,
+    ) -> dict[str, Any]:
+        config: dict[str, Any] = {}
+        if payload is not None and payload.executable:
+            config["executable"] = payload.executable.strip()
+        try:
+            return probe_lark_cli(config)
+        except FeishuError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def feishu_cli_config(payload: FeishuCliConfigRequest | None) -> dict[str, Any]:
+        config: dict[str, Any] = {}
+        if payload is not None:
+            if payload.executable and payload.executable.strip():
+                config["executable"] = payload.executable.strip()
+            if payload.profile and payload.profile.strip():
+                config["profile"] = payload.profile.strip()
+        return config
+
+    @api.post("/superagent/channels/feishu/login/start")
+    def superagent_feishu_login_start(
+        payload: FeishuCliConfigRequest | None = None,
+    ) -> dict[str, Any]:
+        try:
+            return feishu_binding.start_login(feishu_cli_config(payload))
+        except FeishuError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api.post("/superagent/channels/feishu/login/poll")
+    def superagent_feishu_login_poll(payload: FeishuLoginPollRequest) -> dict[str, Any]:
+        status = feishu_binding.poll_login(payload.job_id)
+        if status is None:
+            raise HTTPException(status_code=404, detail="login job not found or expired")
+        return status
+
+    @api.post("/superagent/channels/feishu/chats")
+    def superagent_feishu_chats(
+        payload: FeishuCliConfigRequest | None = None,
+    ) -> dict[str, Any]:
+        try:
+            return list_feishu_chats(feishu_cli_config(payload))
+        except FeishuError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api.post("/superagent/channels/feishu/bind")
+    def superagent_feishu_bind(payload: FeishuBindRequest) -> dict[str, Any]:
+        config = feishu_cli_config(payload)
+        try:
+            return add_feishu_profile(
+                app_id=payload.app_id.strip(),
+                app_secret=payload.app_secret.get_secret_value(),
+                name=payload.name.strip(),
+                executable=str(config.get("executable") or "lark-cli"),
+            )
+        except FeishuError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @api.post("/superagent/sources", status_code=201)
     def superagent_create_source(payload: SuperagentSourceRequest) -> dict[str, Any]:
         sa = _superagent()
@@ -1217,6 +1314,8 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         source = sa.get_source(source_id)
         return {**source, **sa.source_policy_detail(source_id)}
 

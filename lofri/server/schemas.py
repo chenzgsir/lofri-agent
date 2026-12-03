@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 
 class CreateProjectRequest(BaseModel):
@@ -338,6 +338,25 @@ class SimpleCommandResponse(BaseModel):
     run_state: str | None = None
     attachments: list[str] | None = None
     run_error: str | None = None
+
+
+class FeishuChannelTestRequest(BaseModel):
+    executable: str | None = Field(default=None, max_length=500)
+
+
+class FeishuCliConfigRequest(BaseModel):
+    executable: str | None = Field(default=None, max_length=500)
+    profile: str | None = Field(default=None, max_length=100)
+
+
+class FeishuLoginPollRequest(BaseModel):
+    job_id: str = Field(min_length=8, max_length=64)
+
+
+class FeishuBindRequest(FeishuCliConfigRequest):
+    app_id: str = Field(min_length=1, max_length=120)
+    app_secret: SecretStr = Field(min_length=8, max_length=200)
+    name: str = Field(min_length=1, max_length=100)
 
 
 class AppendRequest(BaseModel):

@@ -58,6 +58,13 @@ class SuperagentService:
         if kind not in SOURCE_KINDS:
             raise ValueError(f"unsupported source kind: {kind}")
         settings = config or {}
+        if kind == "feishu":
+            from lofri.superagent.feishu import FeishuError, validate_feishu_source_config
+
+            try:
+                validate_feishu_source_config(settings)
+            except FeishuError as exc:
+                raise ValueError(str(exc)) from exc
         project_name = str(settings.get("project") or "")
         worktree_mode = bool(
             settings.get("worktree_root") and settings.get("repo_workspace")

@@ -325,6 +325,61 @@ export interface SuperagentSource {
   admission?: Record<string, unknown>;
 }
 
+export interface FeishuChannelStatus {
+  webhook_path: string;
+  webhook_secret_configured: boolean;
+  verification_token_configured: boolean;
+  encrypted_events_supported: boolean;
+  event_types: string[];
+  lark_cli: string;
+  lark_cli_found: boolean;
+  source_count: number;
+  chat_ids: string[];
+  allowed_open_ids: string[];
+}
+
+export interface FeishuCliProbe {
+  ok: boolean;
+  executable?: string;
+  version?: string;
+  error?: string;
+}
+
+export interface FeishuCliConfig {
+  executable?: string;
+  profile?: string;
+}
+
+export interface FeishuLoginStart {
+  job_id: string;
+  verification_url: string;
+  qr_data_url: string;
+  expires_in: number;
+}
+
+export interface FeishuLoginStatus {
+  state: "pending" | "authorized" | "error";
+  error: string;
+}
+
+export interface FeishuChat {
+  chat_id: string;
+  name: string;
+  chat_type: string;
+  description: string;
+}
+
+export interface FeishuChatList {
+  ok: boolean;
+  chats: FeishuChat[];
+  has_more: boolean;
+}
+
+export interface FeishuBindResult {
+  ok: boolean;
+  profile: string;
+}
+
 export interface SuperagentTicket {
   id: string;
   source_id: string;
@@ -493,6 +548,37 @@ export const api = {
       body: JSON.stringify({ project, title, goal }),
     }),
   superagentSources: () => request<SuperagentSource[]>("/superagent/sources"),
+  feishuChannel: () => request<FeishuChannelStatus>("/superagent/channels/feishu"),
+  testFeishuCli: (executable?: string) =>
+    request<FeishuCliProbe>("/superagent/channels/feishu/test", {
+      method: "POST",
+      body: JSON.stringify(executable ? { executable } : {}),
+    }),
+  startFeishuLogin: (config?: FeishuCliConfig) =>
+    request<FeishuLoginStart>("/superagent/channels/feishu/login/start", {
+      method: "POST",
+      body: JSON.stringify(config || {}),
+    }),
+  pollFeishuLogin: (job_id: string) =>
+    request<FeishuLoginStatus>("/superagent/channels/feishu/login/poll", {
+      method: "POST",
+      body: JSON.stringify({ job_id }),
+    }),
+  feishuChats: (config?: FeishuCliConfig) =>
+    request<FeishuChatList>("/superagent/channels/feishu/chats", {
+      method: "POST",
+      body: JSON.stringify(config || {}),
+    }),
+  bindFeishuCredentials: (payload: {
+    app_id: string;
+    app_secret: string;
+    name: string;
+    executable?: string;
+  }) =>
+    request<FeishuBindResult>("/superagent/channels/feishu/bind", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   createSuperagentSource: (payload: {
     kind: string;
     name: string;

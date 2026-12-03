@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, h, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
   NButton,
@@ -24,6 +24,11 @@ import {
 } from "naive-ui";
 import {
   api,
+  type FeishuChannelStatus,
+  type FeishuChat,
+  type FeishuCliProbe,
+  type FeishuLoginStart,
+  type FeishuLoginStatus,
   type SuperagentAttention,
   type SuperagentCandidate,
   type SuperagentEval,
@@ -54,6 +59,32 @@ const selectedThread = ref<SuperagentThreadDetail | null>(null);
 const answerText = ref("");
 const showSource = ref(false);
 const sourceSaving = ref(false);
+const feishuStatus = ref<FeishuChannelStatus | null>(null);
+const feishuProbe = ref<FeishuCliProbe | null>(null);
+const feishuTesting = ref(false);
+const showFeishu = ref(false);
+const feishuSaving = ref(false);
+const feishuForm = ref({
+  name: "",
+  chatIds: "",
+  project: "",
+  allowed: "",
+  unlistedInferred: true,
+  dryRun: true,
+  executable: "",
+  profile: "",
+});
+const showFeishuBind = ref(false);
+const bindTab = ref<"qr" | "key">("qr");
+const loginStarting = ref(false);
+const loginInfo = ref<FeishuLoginStart | null>(null);
+const loginStatus = ref<FeishuLoginStatus>({ state: "pending", error: "" });
+const chatLoading = ref(false);
+const feishuChats = ref<FeishuChat[]>([]);
+const selectedChatId = ref("");
+const keyForm = ref({ appId: "", appSecret: "", name: "" });
+const keySaving = ref(false);
+let loginTimer: number | undefined;
 const sourceForm = ref({
   name: "",
   repo: "",
@@ -66,6 +97,10 @@ const sourceForm = ref({
 const policyMode = ref("observe");
 const policyRules = ref("[]");
 const policySaving = ref(false);
+const feishuWebhookUrl = computed(
+  () =>
+    `${window.location.origin}${feishuStatus.value?.webhook_path || "/api/v1/webhooks/feishu"}`,
+);
 const routerInfo = ref<SuperagentRouterInfo | null>(null);
 const candidates = ref<SuperagentCandidate[]>([]);
 const routeDecisions = ref<SuperagentRouteDecision[]>([]);
@@ -207,6 +242,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (routerTimer) window.clearInterval(routerTimer);
   if (routerEvents) routerEvents.close();
+  stopLoginPolling();
 });
 
 async function loadRouter() {
@@ -264,6 +300,7 @@ async function load() {
     if (!tickets.value.length) {
       selectedTicket.value = null;
     }
+    void loadFeishu();
   } catch (err) {
     message.error(err instanceof Error ? err.message : String(err));
   } finally {
@@ -379,6 +416,209 @@ async function createSource() {
   }
 }
 
+async function loadFeishu() {
+  try {
+    feishuStatus.value = await api.feishuChannel();
+  } catch {
+    /* the channel card stays hidden until the API is reachable */
+  }
+}
+
+async function testFeishu() {
+  feishuTesting.value = true;
+  feishuProbe.value = null;
+  try {
+    const result = await api.testFeishuCli(feishuForm.value.executable.trim() || undefined);
+    feishuProbe.value = result;
+    if (result.ok) message.success(`lark-cli 可用：${result.version || result.executable || ""}`);
+    else message.warning(result.error || "lark-cli 检测失败");
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    feishuTesting.value = false;
+  }
+}
+
+const chatOptions = computed(() =>
+  feishuChats.value.map((chat) => ({
+    label: `${chat.name} · ${chat.chat_type === "p2p" ? "单聊" : "群聊"}`,
+    value: chat.chat_id,
+  })),
+);
+
+function stopLoginPolling() {
+  if (loginTimer) {
+    window.clearInterval(loginTimer);
+    loginTimer = undefined;
+  }
+}
+
+function openFeishuBind(tab: "qr" | "key") {
+  bindTab.value = tab;
+  showFeishuBind.value = true;
+}
+
+watch(showFeishuBind, (open) => {
+  if (!open) stopLoginPolling();
+});
+
+async function pollFeishuLogin(jobId: string) {
+  if (loginStatus.value.state !== "pending") return;
+  try {
+    const status = await api.pollFeishuLogin(jobId);
+    loginStatus.value = status;
+    if (status.state !== "pending") {
+      stopLoginPolling();
+      if (status.state === "authorized") await loadFeishuChats();
+    }
+  } catch {
+    /* keep polling through transient errors */
+  }
+}
+
+async function startFeishuLogin() {
+  stopLoginPolling();
+  loginStarting.value = true;
+  loginInfo.value = null;
+  loginStatus.value = { state: "pending", error: "" };
+  feishuChats.value = [];
+  selectedChatId.value = "";
+  try {
+    const info = await api.startFeishuLogin({
+      executable: feishuForm.value.executable.trim() || undefined,
+      profile: feishuForm.value.profile.trim() || undefined,
+    });
+    loginInfo.value = info;
+    loginTimer = window.setInterval(() => void pollFeishuLogin(info.job_id), 2000);
+    void pollFeishuLogin(info.job_id);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    loginStarting.value = false;
+  }
+}
+
+async function loadFeishuChats() {
+  chatLoading.value = true;
+  try {
+    const result = await api.feishuChats({
+      executable: feishuForm.value.executable.trim() || undefined,
+      profile: feishuForm.value.profile.trim() || undefined,
+    });
+    feishuChats.value = result.chats;
+    if (result.chats.length === 1) selectedChatId.value = result.chats[0].chat_id;
+  } catch (err) {
+    message.warning(err instanceof Error ? err.message : String(err));
+  } finally {
+    chatLoading.value = false;
+  }
+}
+
+function useFeishuChat() {
+  const chat = feishuChats.value.find((item) => item.chat_id === selectedChatId.value);
+  if (!chat) {
+    message.warning("请先选择一个会话");
+    return;
+  }
+  feishuForm.value.chatIds = chat.chat_id;
+  if (!feishuForm.value.name.trim()) {
+    feishuForm.value.name = `飞书-${chat.name}`.slice(0, 64);
+  }
+  showFeishuBind.value = false;
+  showFeishu.value = true;
+}
+
+async function saveFeishuKey() {
+  const appId = keyForm.value.appId.trim();
+  const secret = keyForm.value.appSecret;
+  const name =
+    keyForm.value.name.trim() ||
+    `lofri-${appId.replace(/[^A-Za-z0-9]/g, "").slice(-12)}`;
+  if (!appId.startsWith("cli_") || appId.length < 8) {
+    message.warning("请填写 cli_ 开头的 App ID");
+    return;
+  }
+  if (secret.length < 8) {
+    message.warning("请填写 App Secret");
+    return;
+  }
+  keySaving.value = true;
+  try {
+    const result = await api.bindFeishuCredentials({
+      app_id: appId,
+      app_secret: secret,
+      name,
+      executable: feishuForm.value.executable.trim() || undefined,
+    });
+    feishuForm.value.profile = result.profile;
+    keyForm.value.appSecret = "";
+    showFeishuBind.value = false;
+    showFeishu.value = true;
+    message.success(`已写入 lark-cli profile：${result.profile}`);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    keySaving.value = false;
+  }
+}
+
+async function createFeishuSource() {
+  const chatIds = feishuForm.value.chatIds
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (!feishuForm.value.name.trim()) {
+    message.warning("请填写 Source 名称");
+    return;
+  }
+  if (!chatIds.length) {
+    message.warning("请填写至少一个 oc_ 开头的 chat_id");
+    return;
+  }
+  const invalid = chatIds.filter((id) => !id.startsWith("oc_"));
+  if (invalid.length) {
+    message.warning(`chat_id 必须以 oc_ 开头：${invalid.join(", ")}`);
+    return;
+  }
+  if (!feishuForm.value.project.trim()) {
+    message.warning("请选择执行项目");
+    return;
+  }
+  feishuSaving.value = true;
+  try {
+    const config: Record<string, unknown> = {
+      chat_id: chatIds[0],
+      allowed_chat_ids: chatIds,
+      project: feishuForm.value.project.trim(),
+      channel_dry_run: feishuForm.value.dryRun,
+    };
+    if (feishuForm.value.executable.trim()) {
+      config.executable = feishuForm.value.executable.trim();
+    }
+    if (feishuForm.value.profile.trim()) {
+      config.profile = feishuForm.value.profile.trim();
+    }
+    await api.createSuperagentSource({
+      kind: "feishu",
+      name: feishuForm.value.name.trim(),
+      config,
+      allowed: feishuForm.value.allowed
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+      bots: [],
+      admission: feishuForm.value.unlistedInferred ? { unlisted: "inferred" } : {},
+    });
+    showFeishu.value = false;
+    message.success("飞书 Source 已创建");
+    await load();
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    feishuSaving.value = false;
+  }
+}
+
 async function savePolicy() {
   let rules: Array<Record<string, unknown>>;
   try {
@@ -475,8 +715,9 @@ function pretty(value: unknown) {
       </NTabPane>
 
       <NTabPane name="source" tab="来源">
-        <div style="display: flex; justify-content: flex-end; margin-bottom: 12px">
-          <NButton type="primary" @click="showSource = true">新建 Source</NButton>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 12px">
+          <NButton @click="showFeishu = true">新建飞书 Source</NButton>
+          <NButton type="primary" @click="showSource = true">新建 GitHub Source</NButton>
         </div>
         <NEmpty v-if="!sources.length" description="还没有 Source" />
         <NList v-else bordered>
@@ -695,6 +936,39 @@ function pretty(value: unknown) {
             模式 {{ policy?.mode }} · v{{ policy?.version }} · {{ (policy?.rules || []).length }} 条规则
           </div>
         </NCard>
+        <NCard size="small" title="飞书渠道" style="margin-top: 16px">
+          <NSpace align="center" wrap>
+            <NTag :type="feishuStatus?.webhook_secret_configured ? 'success' : 'warning'">
+              Webhook 密钥：{{ feishuStatus?.webhook_secret_configured ? "已配置" : "未配置" }}
+            </NTag>
+            <NTag :type="feishuStatus?.verification_token_configured ? 'success' : 'default'">
+              Verification Token：{{ feishuStatus?.verification_token_configured ? "已配置" : "未配置（可选）" }}
+            </NTag>
+            <NTag :type="feishuStatus?.lark_cli_found ? 'success' : 'warning'">
+              lark-cli：{{ feishuStatus?.lark_cli_found ? "已找到" : "未找到" }}
+            </NTag>
+            <NButton size="small" :loading="feishuTesting" @click="testFeishu">检测 lark-cli</NButton>
+            <NButton size="small" type="primary" @click="openFeishuBind('qr')">扫码绑定</NButton>
+            <NButton size="small" @click="openFeishuBind('key')">App Key</NButton>
+            <NButton size="small" @click="showFeishu = true">新建飞书 Source</NButton>
+          </NSpace>
+          <div class="mono" style="margin-top: 10px; font-size: 12px">
+            Webhook：{{ feishuWebhookUrl }}
+          </div>
+          <div style="margin-top: 6px; font-size: 12px; opacity: .75">
+            事件订阅 {{ (feishuStatus?.event_types || ["im.message.receive_v1"]).join(" / ") }}；加密事件暂不支持（fail-closed）。
+            本服务不保存 App Secret，飞书登录与凭据由 lark-cli 管理；未配置密钥时回调返回 503。
+          </div>
+          <div v-if="feishuStatus?.chat_ids?.length" style="margin-top: 6px; font-size: 12px">
+            已绑定会话：<span class="mono">{{ feishuStatus.chat_ids.join(", ") }}</span>
+          </div>
+          <div
+            v-if="feishuProbe"
+            :style="{ marginTop: '8px', fontSize: '12px', color: feishuProbe.ok ? '#18a058' : '#d03050' }"
+          >
+            {{ feishuProbe.ok ? `lark-cli 可用：${feishuProbe.version || feishuProbe.executable || ""}` : feishuProbe.error }}
+          </div>
+        </NCard>
         <NCard size="small" title="Sources" style="margin-top: 16px">
           <NDataTable
             :columns="[
@@ -753,5 +1027,183 @@ function pretty(value: unknown) {
         </NSpace>
       </template>
     </NModal>
+
+    <NModal v-model:show="showFeishu" preset="card" title="新建飞书 Source" style="width: 620px">
+      <NForm label-placement="top">
+        <NFormItem label="Source 名称">
+          <NInput v-model:value="feishuForm.name" placeholder="例如 飞书-产品群" />
+        </NFormItem>
+        <NFormItem label="chat_id（oc_ 开头，多个用逗号分隔）">
+          <NInput v-model:value="feishuForm.chatIds" placeholder="oc_xxx, oc_yyy" class="mono" />
+        </NFormItem>
+        <NFormItem label="执行项目">
+          <NSelect
+            v-model:value="feishuForm.project"
+            :options="projects.map((p) => ({ label: p.name, value: p.name }))"
+            placeholder="选择任务要执行的项目"
+            clearable
+          />
+        </NFormItem>
+        <NFormItem label="允许的发送者 open_id（逗号分隔）">
+          <NInput v-model:value="feishuForm.allowed" placeholder="ou_xxx, ou_yyy（留空 = 不自动受理）" class="mono" />
+        </NFormItem>
+        <NFormItem label="未列出的发送者按 inferred 候选处理">
+          <NSelect
+            v-model:value="feishuForm.unlistedInferred"
+            :options="[
+              { label: '是（auto 模式才接单）', value: true },
+              { label: '否（直接忽略）', value: false },
+            ]"
+          />
+        </NFormItem>
+        <NFormItem label="回复发送方式">
+          <NSelect
+            v-model:value="feishuForm.dryRun"
+            :options="[
+              { label: '仅演练（dry-run，不真正发送）', value: true },
+              { label: '真实发送（会向飞书群发消息）', value: false },
+            ]"
+          />
+        </NFormItem>
+        <NFormItem label="lark-cli 可执行文件（可选）">
+          <NInput v-model:value="feishuForm.executable" placeholder="默认 lark-cli" />
+        </NFormItem>
+        <NFormItem label="lark-cli profile（可选）">
+          <NInput
+            v-model:value="feishuForm.profile"
+            placeholder="扫码或 App Key 绑定后自动填入"
+            class="mono"
+          />
+        </NFormItem>
+      </NForm>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="showFeishu = false">取消</NButton>
+          <NButton type="primary" :loading="feishuSaving" @click="createFeishuSource">创建</NButton>
+        </NSpace>
+      </template>
+    </NModal>
+
+    <NModal v-model:show="showFeishuBind" preset="card" title="绑定飞书" style="width: 640px">
+      <NTabs v-model:value="bindTab" type="line" animated>
+        <NTabPane name="qr" tab="扫码绑定（推荐）">
+          <div class="binding-hint">
+            用飞书扫描二维码完成 lark-cli 授权。授权后可选择一个单聊或群聊作为 Lofri 的任务会话。
+          </div>
+          <NSpace align="center">
+            <NButton type="primary" :loading="loginStarting" @click="startFeishuLogin">
+              {{ loginInfo ? "重新生成二维码" : "生成二维码" }}
+            </NButton>
+            <NTag
+              v-if="loginInfo"
+              :type="loginStatus.state === 'authorized' ? 'success' : loginStatus.state === 'error' ? 'error' : 'info'"
+            >
+              {{ loginStatus.state === "authorized" ? "已授权" : loginStatus.state === "error" ? "授权失败" : "等待扫码" }}
+            </NTag>
+          </NSpace>
+          <div v-if="loginInfo" class="qr-panel">
+            <img v-if="loginInfo.qr_data_url" :src="loginInfo.qr_data_url" class="feishu-qr" alt="飞书授权二维码" />
+            <div v-else class="qr-fallback">二维码生成失败，请直接打开授权链接。</div>
+            <div class="qr-side">
+              <a :href="loginInfo.verification_url" target="_blank" rel="noreferrer">在浏览器打开授权链接</a>
+              <div v-if="loginStatus.state === 'pending'" class="binding-hint">
+                等待授权，二维码 {{ Math.round(loginInfo.expires_in / 60) }} 分钟内有效。
+              </div>
+              <div v-if="loginStatus.state === 'error'" class="binding-error">
+                {{ loginStatus.error || "授权失败，请重试" }}
+              </div>
+            </div>
+          </div>
+          <div v-if="loginStatus.state === 'authorized'" class="chat-picker">
+            <div class="binding-hint">已授权，选择要绑定的会话：</div>
+            <NSelect
+              v-model:value="selectedChatId"
+              :options="chatOptions"
+              :loading="chatLoading"
+              filterable
+              placeholder="选择单聊或群聊"
+            />
+            <div v-if="!chatLoading && !feishuChats.length" class="binding-hint">
+              没有列出可用会话。可以继续在“新建飞书 Source”里手动填写 chat_id。
+            </div>
+            <NButton type="primary" :disabled="!selectedChatId" @click="useFeishuChat">
+              用此会话创建 Source
+            </NButton>
+          </div>
+        </NTabPane>
+        <NTabPane name="key" tab="App ID / Secret">
+          <NForm label-placement="top">
+            <NFormItem label="App ID">
+              <NInput v-model:value="keyForm.appId" placeholder="cli_xxx" class="mono" />
+            </NFormItem>
+            <NFormItem label="App Secret">
+              <NInput
+                v-model:value="keyForm.appSecret"
+                type="password"
+                show-password-on="click"
+                placeholder="写入 lark-cli，不保存到 Lofri"
+              />
+            </NFormItem>
+            <NFormItem label="Profile 名称（可选）">
+              <NInput v-model:value="keyForm.name" placeholder="留空自动生成 lofri-<appid>" class="mono" />
+            </NFormItem>
+          </NForm>
+          <div class="binding-hint">
+            App Secret 只通过 stdin 交给 lark-cli 保存，Lofri 不入库、不打日志。保存后会自动使用该 profile。
+          </div>
+          <NSpace justify="end" style="margin-top: 12px">
+            <NButton type="primary" :loading="keySaving" @click="saveFeishuKey">保存到 lark-cli</NButton>
+          </NSpace>
+        </NTabPane>
+      </NTabs>
+    </NModal>
   </div>
 </template>
+
+<style scoped>
+.binding-hint {
+  margin: 8px 0;
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0.72;
+}
+.binding-error {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #d03050;
+}
+.qr-panel {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  margin-top: 14px;
+}
+.feishu-qr {
+  width: 200px;
+  height: 200px;
+  padding: 8px;
+  border-radius: 10px;
+  background: #fff;
+  flex: none;
+}
+.qr-fallback {
+  width: 200px;
+  padding: 24px 12px;
+  border: 1px dashed rgba(128, 128, 128, 0.45);
+  border-radius: 10px;
+  font-size: 12px;
+  opacity: 0.7;
+  box-sizing: border-box;
+}
+.qr-side {
+  min-width: 0;
+  padding-top: 4px;
+  font-size: 12px;
+}
+.chat-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+</style>

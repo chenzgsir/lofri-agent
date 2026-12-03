@@ -8,6 +8,7 @@ invalid envelope, timeout, or unknown API error is never treated as success.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -15,9 +16,11 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lofri.errors import LofriError
@@ -115,6 +118,41 @@ def _validate_cli_config(config: dict[str, Any]) -> None:
             )
 
 
+_WINDOWS_NATIVE_CANDIDATES = (
+    (None, r".qoder\bin\lark-cli.exe"),
+    (None, r".qoder-cn\bin\lark-cli.exe"),
+    ("LARK_CLI_INSTALL_ROOT", r"node_modules\@larksuite\cli\bin\lark-cli.exe"),
+    (
+        None,
+        r".local\share\qoder\lark-cli\node_modules\@larksuite\cli\bin\lark-cli.exe",
+    ),
+)
+
+
+def _windows_native_program(resolved: str) -> str:
+    """Prefer the real lark-cli.exe behind a .cmd shim.
+
+    cmd.exe re-parses the command line for .cmd launchers, so message text or
+    URLs containing ``&`` or ``%`` would be split or expanded. Running the
+    native binary keeps every argument literal.
+    """
+    if os.name != "nt" or not resolved.lower().endswith((".cmd", ".bat")):
+        return resolved
+    home = os.environ.get("USERPROFILE") or os.environ.get("HOME") or ""
+    candidates: list[Path] = []
+    runtime = os.environ.get("LARK_CLI_RUNTIME_EXECUTABLE")
+    if runtime:
+        candidates.append(Path(runtime))
+    for env_key, relative in _WINDOWS_NATIVE_CANDIDATES:
+        root = os.environ.get(env_key, "") if env_key else home
+        if root:
+            candidates.append(Path(root) / relative)
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return resolved
+
+
 def _executable(config: dict[str, Any]) -> str:
     value = config.get("executable", "lark-cli")
     if not isinstance(value, str) or not value.strip():
@@ -122,7 +160,8 @@ def _executable(config: dict[str, Any]) -> str:
     command = value.strip()
     # Windows exposes npm shims as .cmd; resolve PATHEXT while still executing
     # the resulting program directly with shell=False.
-    return shutil.which(command) or command
+    resolved = shutil.which(command) or command
+    return _windows_native_program(resolved)
 
 
 def _timeout(config: dict[str, Any]) -> float:
@@ -189,8 +228,22 @@ def _parse_lark_result(result: subprocess.CompletedProcess[str]) -> dict[str, An
     return stdout
 
 
+def _profile_args(config: dict[str, Any]) -> list[str]:
+    value = config.get("profile")
+    if value in (None, ""):
+        return []
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", value):
+        raise FeishuError("Feishu lark-cli profile name is invalid")
+    return ["--profile", value]
+
+
 def _execute_lark_cli(
-    argv: list[str], config: dict[str, Any]
+    argv: list[str],
+    config: dict[str, Any],
+    *,
+    stdin_text: str | None = None,
+    cwd: str | os.PathLike[str] | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run lark-cli in the parent process without a shell or inherited secrets."""
     _validate_cli_config(config)
@@ -200,15 +253,17 @@ def _execute_lark_cli(
     env = {key: os.environ[key] for key in _MIN_ENV_KEYS if key in os.environ}
     try:
         result = subprocess.run(
-            [executable, *argv],
+            [executable, *_profile_args(config), *argv],
             shell=False,
-            stdin=subprocess.DEVNULL,
+            input=stdin_text if stdin_text is not None else None,
+            stdin=subprocess.DEVNULL if stdin_text is None else None,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=_timeout(config),
+            timeout=_timeout(config) if timeout is None else timeout,
             env=env,
+            cwd=cwd,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
@@ -240,6 +295,205 @@ def allowed_feishu_chat_ids(config: dict[str, Any]) -> set[str]:
         for value in values
         if isinstance(value, str) and value.startswith("oc_") and len(value) > 3
     }
+
+
+def validate_feishu_source_config(config: dict[str, Any]) -> None:
+    """Fail early on Source config that can never receive or answer a message."""
+    _validate_cli_config(config)
+    if not allowed_feishu_chat_ids(config):
+        raise FeishuError(
+            "Feishu Source requires at least one explicit oc_ chat_id "
+            "(chat_id or allowed_chat_ids)"
+        )
+    project = config.get("project")
+    if not isinstance(project, str) or not project.strip():
+        raise FeishuError("Feishu Source requires a project for task execution")
+
+
+def probe_lark_cli(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Check the configured CLI exists and answers ``--version`` (no credentials read)."""
+    settings = config or {}
+    _validate_cli_config(settings)
+    executable = _executable(settings)
+    if shutil.which(executable) is None:
+        raise FeishuError(f"lark-cli executable not found: {executable}")
+    result = _execute_lark_cli(["--version"], settings)
+    text = (result.stdout or result.stderr or "").strip()
+    if result.returncode != 0:
+        raise FeishuError(_safe_error_text(text) or "lark-cli --version failed")
+    version = text.splitlines()[0][:120] if text else ""
+    return {"ok": True, "executable": executable, "version": version}
+
+
+
+def _parse_cli_json(result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
+    stdout = _json_object(result.stdout)
+    stderr = _json_object(result.stderr)
+    if stderr and stderr.get("ok") is False:
+        raise _error_from_payload(stderr, returncode=result.returncode)
+    if result.returncode != 0:
+        raise _error_from_payload(stdout or stderr, returncode=result.returncode)
+    if stdout is None:
+        detail = _safe_error_text((result.stderr or "").strip())
+        raise FeishuError(detail or "lark-cli returned no valid JSON")
+    return stdout
+
+
+def _qr_data_url(config: dict[str, Any], url: str) -> str:
+    with tempfile.TemporaryDirectory(prefix="lofri-feishu-qr-") as tmp:
+        try:
+            # The URL contains "&", which cmd.exe would split when the Windows
+            # npm shim (.CMD) re-parses the command line; pass it via stdin.
+            _execute_lark_cli(
+                ["auth", "qrcode", "-", "--output", "qr.png", "--size", "280"],
+                config,
+                cwd=tmp,
+                stdin_text=url + "\n",
+                timeout=15,
+            )
+        except FeishuError:
+            return ""
+        image = Path(tmp) / "qr.png"
+        if not image.is_file():
+            return ""
+        encoded = base64.b64encode(image.read_bytes()).decode("ascii")
+        return f"data:image/png;base64,{encoded}"
+
+
+def start_feishu_login(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Begin lark-cli device authorization and return a scannable QR payload."""
+    settings = config or {}
+    result = _execute_lark_cli(
+        [
+            "auth",
+            "login",
+            "--no-wait",
+            "--json",
+            "--domain",
+            "im",
+            # Listing p2p/group chats for the binding picker needs this scope.
+            "--scope",
+            "im:chat:read",
+        ],
+        settings,
+    )
+    payload = _parse_cli_json(result)
+    device_code = payload.get("device_code")
+    url = payload.get("verification_url")
+    if not isinstance(device_code, str) or not device_code:
+        raise FeishuError("lark-cli did not return a device code")
+    if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+        raise FeishuError("lark-cli did not return a verification URL")
+    expires = payload.get("expires_in")
+    return {
+        "device_code": device_code,
+        "verification_url": url,
+        "expires_in": expires if isinstance(expires, int) else 600,
+        "qr_data_url": _qr_data_url(settings, url),
+    }
+
+
+def complete_feishu_login(
+    device_code: str, config: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Wait for the user to finish device authorization (called in a worker thread)."""
+    if not isinstance(device_code, str) or not re.fullmatch(
+        r"[A-Za-z0-9._\-]{10,500}", device_code
+    ):
+        raise FeishuError("invalid lark-cli device code")
+    settings = config or {}
+    try:
+        result = _execute_lark_cli(
+            ["auth", "login", "--device-code", device_code, "--json"],
+            settings,
+            timeout=600,
+        )
+    except FeishuError as exc:
+        raise FeishuError(str(exc).replace(device_code, _REDACTED)) from exc
+    payload = _parse_cli_json(result)
+    return {"ok": True, "app_id": payload.get("app_id") or payload.get("appId") or ""}
+
+
+def list_feishu_chats(
+    config: dict[str, Any] | None = None, *, identity: str = "user"
+) -> dict[str, Any]:
+    """List joined chats so the Web UI can bind a single chat or group."""
+    if identity not in {"user", "bot"}:
+        raise FeishuError("Feishu chat identity must be user or bot")
+    settings = config or {}
+    argv = [
+        "im",
+        "+chat-list",
+        "--as",
+        identity,
+        "--types",
+        "p2p,group",
+        "--page-size",
+        "100",
+        "--format",
+        "json",
+    ]
+    envelope = run_lark_cli(argv, settings)
+    data = envelope.get("data")
+    if not isinstance(data, dict):
+        raise FeishuError("lark-cli chat list has no data object")
+    raw_chats = data.get("chats")
+    if raw_chats is None:
+        raw_chats = data.get("items")
+    chats: list[dict[str, Any]] = []
+    if isinstance(raw_chats, list):
+        for item in raw_chats:
+            if not isinstance(item, dict):
+                continue
+            chat_id = item.get("chat_id")
+            if not isinstance(chat_id, str) or not chat_id.startswith("oc_"):
+                continue
+            chats.append(
+                {
+                    "chat_id": chat_id,
+                    "name": str(item.get("name") or chat_id),
+                    "chat_type": str(item.get("chat_type") or ""),
+                    "description": str(item.get("description") or ""),
+                }
+            )
+    return {"ok": True, "chats": chats, "has_more": bool(data.get("has_more"))}
+
+
+def add_feishu_profile(
+    *,
+    app_id: str,
+    app_secret: str,
+    name: str,
+    executable: str = "lark-cli",
+) -> dict[str, Any]:
+    """Store App ID/Secret in a lark-cli profile; Lofri keeps only the name."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", app_id or ""):
+        raise FeishuError("Feishu App ID is invalid")
+    if not isinstance(app_secret, str) or not 8 <= len(app_secret) <= 200:
+        raise FeishuError("Feishu App Secret is invalid")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", name or ""):
+        raise FeishuError("Profile name must use letters, digits, dot, dash or underscore")
+    config = {"executable": executable} if executable else {}
+    result = _execute_lark_cli(
+        [
+            "profile",
+            "add",
+            "--name",
+            name,
+            "--app-id",
+            app_id,
+            "--app-secret-stdin",
+            "--brand",
+            "feishu",
+        ],
+        config,
+        stdin_text=app_secret + "\n",
+        timeout=60,
+    )
+    if result.returncode != 0:
+        detail = _safe_error_text((result.stderr or result.stdout or "").strip())
+        raise FeishuError(detail or "lark-cli profile add failed")
+    return {"ok": True, "profile": name}
 
 
 def feishu_chat_allowed(address: dict[str, Any], config: dict[str, Any]) -> bool:

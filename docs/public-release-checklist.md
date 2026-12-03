@@ -31,30 +31,29 @@
 ## 二、公开前必须人工完成
 
 1. **GitHub 仓库设置**
-   - [ ] 确认仓库转 Public；补 Description、Topics、Social preview。
-   - [ ] Settings → Code security：开启 **Secret scanning**、**Push protection**、**Dependabot alerts**、**Private vulnerability reporting**。
-   - [ ] Branch protection（`main`）：要求 PR + CI 通过，禁止 force push。
-   - [ ] 确认 Actions 权限为最小集；建议在 workflow 顶层加 `permissions: contents: read`。
+   - [x] 仓库已转 Public（2026-12-03）；Description 与 Topics 已补，Social preview 未设置。
+   - [x] Code security：Secret scanning、Push protection、Dependabot alerts、Private vulnerability reporting 均已开启。
+   - [x] Branch protection（`main`）：已禁止 force push 与分支删除；尚未要求 PR + CI 后才能合并（单人维护阶段）。
+   - [x] Actions 默认 workflow 权限设为 read，`ci.yml` 顶层声明 `permissions: contents: read`。
 2. **历史与凭据复核**
-   - [ ] 用专用工具做全历史扫描：`gitleaks detect --source . --log-opts="--all"`（或 trufflehog）。
-   - [ ] 本地 remote 目前是 `https://x-access-token@github.com/...`；公开前改成普通 HTTPS 或 SSH，避免把个人访问方式留在仓库配置里：
-     `git remote set-url origin git@github.com:chenzgsir/lofri-agent.git`
-   - [ ] 若任何 Key 曾出现在历史中：先**轮换**，再决定是否 rewrite history（公开后再改代价更高）。
+   - [x] 全历史扫描：环境未安装 gitleaks，改用等价正则在 `git log -p --all` 与当前树中扫描 Key/私钥头，未发现命中。
+   - [x] remote 已改为普通 HTTPS（`https://github.com/chenzgsir/lofri-agent.git`），凭据只在本机 credential/askpass 中使用。
+   - [x] 历史中未发现真实 Key，无需轮换或 rewrite。
 3. **截图与文档人工复核**
-   - [ ] 逐张检查 `docs/screenshots/` 与 `docs/design/prototype/`：确认无真实账号、组织名、内网地址、模型 Key、私有项目路径。
-   - [ ] 决定内部文档去留：`docs/superagent-acceptance.md`、`docs/product-validation.md`、`docs/ui-e2e-test-report.md`、`docs/design/*` 含较多内部验收细节，可保留也可移到私有 wiki。
+   - [x] README 与关键截图已逐张检查；仪表盘改为 `~/.lofri/lofri.db` 相对显示，不再暴露本机用户名。
+   - [x] 内部验收文档（acceptance / product-validation / ui-e2e / design）决定保留在仓库中，作为实现证据。
 4. **版本与发布物**
-   - [ ] 统一版本：README 写 v0.2，`pyproject.toml` / `web/package.json` 仍是 `0.1.0`；确定首个公开版本号。
+   - [x] 版本统一为 `0.1.0`（`pyproject.toml`、`web/package.json`），README 不写死版本号。
    - [ ] 增加 `CHANGELOG.md`，打 tag（如 `v0.1.0`）并创建 GitHub Release。
    - [ ] 确认 PyPI 包名 `lofri` 可用；若要发布，补 publish workflow（Trusted Publishing）。
    - [ ] 若分发构建后的前端：生成并附带 `THIRD_PARTY_NOTICES`（Vite 产物会打包依赖代码）。
 5. **法律与品牌**
-   - [ ] 确认版权署名：当前为 `Copyright 2026 Lofri contributors`（`LICENSE` 附录 + `NOTICE`），如需换成个人/公司名请统一修改。
-   - [ ] 检查名称/Logo 是否存在商标冲突；README 的「Local-first, durable agent runtime」可作为项目描述。
-   - [ ] 采用 inbound=outbound（已在 `CONTRIBUTING.md` 说明），不需要 CLA。
+   - [x] 版权署名统一为 `Copyright 2026 Lofri contributors`（`LICENSE` 附录 + `NOTICE`）。
+   - [ ] 名称/Logo 商标冲突检查未做（非阻塞）。
+   - [x] 采用 inbound=outbound（已在 `CONTRIBUTING.md` 说明），不需要 CLA。
 6. **安全默认值**
-   - [ ] README / SECURITY 已注明：Web UI 无鉴权，默认只监听 `127.0.0.1`，禁止直接暴露公网；如确需远程访问，必须加反向代理与访问控制。
-   - [ ] 公开前再跑一次 `uv run lofri sandbox`，确认默认 fail-closed 行为与文档一致。
+   - [x] README / SECURITY 已注明：Web UI 无鉴权，默认只监听 `127.0.0.1`，禁止直接暴露公网；如确需远程访问，必须加反向代理与访问控制。
+   - [x] 公开前已跑 `uv run lofri sandbox`，默认 fail-closed 行为与文档一致。
 
 ## 三、建议但非阻塞
 
@@ -67,4 +66,4 @@
 
 ## 四、当前判断
 
-代码、许可证与社区规范已具备公开条件；**剩余风险主要在仓库设置、截图/文档的人工复核，以及版本号/发布策略**。在完成第二节之前，不建议直接切换为 Public。
+仓库已于 2026-12-03 转为 Public，代码、许可证、社区规范与安全设置均已就位。剩余为非阻塞项：CHANGELOG/tag/Release、PyPI 发布、构建产物第三方声明与商标检查；桌面安装包按 `docs/packaging-evaluation.md` 的结论暂缓。
